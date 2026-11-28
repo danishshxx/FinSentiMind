@@ -54,3 +54,21 @@ Sources were re-probed from the local environment. Results are current facts:
 The community reference is used only to *measure* universe coverage and is
 explicitly not authoritative. See `docs/DATA_SOURCE_READINESS.md` and
 `python -m ml.readiness.catalog` for the full field-level matrix.
+
+## TASK 123 local acquisition (2026-11-29)
+
+Supabase was **unreachable** (DNS `getaddrinfo failed`) this sprint, so EOD data
+was acquired entirely locally from yfinance. No write to Supabase was performed.
+
+| Source | Result this sprint | Status |
+|---|---|---|
+| yfinance `.JK` (30 IDX30 tickers) | 30/30 ok, unadjusted, through 2026-11-27 | VERIFIED |
+| CNBC / Antara RSS | 370 articles fetched, 10 alias-mapped | PARTIAL |
+| World Bank Open Data | 190 annual observations (GDP, CPI) | VERIFIED (context) |
+| IDX securities / financial reports | HTTP 403 | UNAVAILABLE |
+| Bank Indonesia / BPS / FRED | reset / key required / disconnected | UNAVAILABLE |
+| Capital-flow providers | no licensed source | UNAVAILABLE (proxy only) |
+
+The active generation `task123_idx30_v2_20261129` holds 15,318 rows / 30
+tickers / 512 sessions through 2026-11-27. See
+`docs/DATA_ACQUISITION_ACTIVATION.md`.

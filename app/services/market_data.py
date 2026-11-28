@@ -904,22 +904,50 @@ class MarketDataRepository:
 
         mapping_report = None
         articles = None
-        pending_reports = sorted(
-            (PROJECT_ROOT / "ml" / "reports").glob("pending_news_*.json")
-        )
-        if pending_reports:
+        # Prefer the TASK 123 local news store when present; it holds the whole
+        # acquired corpus (mapped + unmatched), unlike the pending-only report.
+        news_store = PROJECT_ROOT / "ml" / "data" / "acquisition" / "news_store.parquet"
+        store_loaded = False
+        if news_store.is_file():
             try:
-                mapping_report = json.loads(
-                    pending_reports[-1].read_text(encoding="utf-8")
-                )
-                rows = (
-                    list(mapping_report.get("pending_articles") or [])
-                    + list(mapping_report.get("quarantined_articles") or [])
-                )
-                articles = pd.DataFrame(rows) if rows else None
-            except Exception:  # pragma: no cover - malformed audit
-                mapping_report = None
+                articles = pd.read_parquet(news_store)
+                store_loaded = articles is not None and not articles.empty
+            except Exception:  # pragma: no cover - malformed store
                 articles = None
+        if not store_loaded:
+            pending_reports = sorted(
+                (PROJECT_ROOT / "ml" / "reports").glob("pending_news_*.json")
+            )
+            if pending_reports:
+                try:
+                    mapping_report = json.loads(
+                        pending_reports[-1].read_text(encoding="utf-8")
+                    )
+                    rows = (
+                        list(mapping_report.get("pending_articles") or [])
+                        + list(mapping_report.get("quarantined_articles") or [])
+                    )
+                    articles = pd.DataFrame(rows) if rows else None
+                except Exception:  # pragma: no cover - malformed audit
+                    mapping_report = None
+
+        # TASK 123 acquisition provenance (local-only EOD refresh).
+        acquisition_report = None
+        acquisition_reports = sorted(
+            (PROJECT_ROOT / "ml" / "reports").glob("eod_acquisition_*.json")
+        )
+        if acquisition_reports:
+            try:
+                acquisition_report = json.loads(
+                    acquisition_reports[-1].read_text(encoding="utf-8")
+                )
+            except Exception:  # pragma: no cover - malformed audit
+                acquisition_report = None
+
+        macro_path = (
+            PROJECT_ROOT / "ml" / "data" / "acquisition" / "macro_observations.parquet"
+        )
+        macro_available = macro_path.is_file()
 
         return build_readiness_report(
             base=base,
@@ -929,6 +957,8 @@ class MarketDataRepository:
             universe_reference=universe_reference,
             price_panel=price_panel,
             mapping_report=mapping_report,
+            acquisition_report=acquisition_report,
+            macro_available=macro_available,
             as_of=as_of_date or date.today(),
             freshness_days=freshness_threshold_days,
         )

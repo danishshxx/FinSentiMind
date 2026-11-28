@@ -4,6 +4,14 @@ Dokumen ini menggantikan workflow lama yang menulis langsung ke
 `ml/data/*.parquet`. Refresh produksi sekarang memakai staging, validasi penuh,
 dan publikasi generation berversi.
 
+> **TASK 123 — jalur akuisisi lokal.** Workflow TASK 107 di bawah membaca dan
+> menulis **Supabase**. Pada environment ini Supabase **tidak dapat dijangkau**
+> (DNS gagal) dan TASK 123 melarang penulisan Supabase. Untuk refresh EOD
+> lokal-only tanpa Supabase, gunakan
+> `python -m ml.acquisition.generation` (lihat
+> `docs/DATA_ACQUISITION_ACTIVATION.md`). Workflow TASK 107 tetap didokumentasikan
+> sebagai referensi untuk lingkungan yang memang memiliki akses Supabase.
+
 ## 1. Prinsip
 
 - Dataset aktif tidak disentuh selama refresh.

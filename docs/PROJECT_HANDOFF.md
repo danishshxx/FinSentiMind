@@ -36,15 +36,23 @@ Current integration branch: `feat/finsentimind-investment-suite`
 
 TASK 107A is on `feat/task-107a-refresh-edge-cases`; its commit is `be26f01`.
 
+TASK 122 (readiness foundation) is on `feat/task-122-data-source-readiness`.
+TASK 123 (local acquisition + activation) is on
+`feat/task-123-data-acquisition-activation`.
+
 ## Current dataset
 
-- `data_as_of = 2026-10-09`.
-- 30 tickers, 14,405 legacy flat base rows, 481 trading sessions.
-- The active reader still uses the legacy flat dataset.
-- No published generation and no `ml/data/active.json`.
-- Failed refresh staging `20261114T154144Z_acedb3bb/` is preserved.
-- TASK 107B dry-run produced a verified staging snapshot as of `2026-11-13`
-  but publication remains pending owner approval.
+- Active generation: **`task123_idx30_v2_20261129`** (`ml/data/active.json`).
+- `data_as_of = 2026-11-27`; 30 tickers, 15,318 rows, 512 sessions
+  (2024-10-07 → 2026-11-27).
+- Acquired locally from yfinance (unadjusted OHLC, adjusted close separate);
+  **no Supabase write** — Supabase is unreachable from this environment.
+- Validation: 37 PASS / 1 WARN / 0 FAIL; generation audit PASS; checksums
+  verified by the active reader.
+- Previous generation `idx30_calendar_v2_20261116` (data_as_of 2026-11-13) is
+  preserved and remains a valid rollback target.
+- Fundamentals, capital-flow actuals and cross-asset remain UNAVAILABLE;
+  World Bank annual macro is available as context.
 
 Do not present `refreshed_at` as the market date. The snapshot is historical.
 
@@ -61,6 +69,10 @@ Do not present `refreshed_at` as the market date. The snapshot is historical.
 - `ml/preprocessing/calendar_audit.py`: non-destructive weekday-gap audit.
 - `ml/preprocessing/anomaly_audit.py`: volume-change audit.
 - `ml/validation/validate_dataset.py`: independent structural validation.
+- `ml/acquisition/` (TASK 123): local-only yfinance EOD, instrument master,
+  clean-price build, RSS news + sentiment, World Bank macro, capital-flow quality
+  and the build/publish orchestrator (no Supabase). See
+  `docs/DATA_ACQUISITION_ACTIVATION.md`.
 
 ### Research layer
 

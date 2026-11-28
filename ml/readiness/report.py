@@ -167,6 +167,8 @@ def build_readiness_report(
     macro: Optional[pd.DataFrame] = None,
     price_panel: Optional[pd.DataFrame] = None,
     mapping_report: Optional[Dict[str, Any]] = None,
+    acquisition_report: Optional[Dict[str, Any]] = None,
+    macro_available: bool = False,
     as_of: Optional[date] = None,
     freshness_days: int = DEFAULT_FRESHNESS_DAYS,
     source_matrix: Optional[Dict[str, Any]] = None,
@@ -318,6 +320,42 @@ def build_readiness_report(
         ),
     ]
 
+    # Acquisition provenance (TASK 123): provider reliability and failures.
+    acquisition_summary: Dict[str, Any] = {}
+    if acquisition_report:
+        acquisition_summary = {
+            "provider": acquisition_report.get("provider"),
+            "adjusted_prices": acquisition_report.get("adjusted_prices"),
+            "price_basis": acquisition_report.get("price_basis"),
+            "ok": len(acquisition_report.get("ok", [])),
+            "failed": acquisition_report.get("failed", []),
+            "empty": acquisition_report.get("empty", []),
+            "conflicts": acquisition_report.get("total_conflicts", 0),
+            "zero_volume_bars": acquisition_report.get("zero_volume_bars", 0),
+            "last_date": acquisition_report.get("last_date"),
+            "generated_at": acquisition_report.get("generated_at"),
+        }
+        failed = acquisition_report.get("failed") or []
+        if failed:
+            datasets.append(_entry(
+                "provider_failures",
+                PARTIAL,
+                coverage={"failed": failed, "ok": acquisition_summary["ok"]},
+                reason=f"{len(failed)} ticker(s) failed provider acquisition.",
+            ))
+
+    if macro_available:
+        datasets.append(_entry(
+            "macro_world_bank",
+            VERIFIED,
+            basis="observed",
+            coverage={"frequency": "annual", "source": "world_bank_open_data"},
+            reason=(
+                "Annual context only; World Bank is the sole credential-free "
+                "macro provider reachable in this environment."
+            ),
+        ))
+
     status_counts = summarize_statuses(item["status"] for item in datasets)
     return {
         "schema_version": 1,
@@ -327,6 +365,7 @@ def build_readiness_report(
         "status_vocabulary": ALL_STATUSES,
         "dataset_status_counts": status_counts,
         "datasets": datasets,
+        "acquisition": acquisition_summary,
         "observations": {
             "prices": prices["coverage"],
             "universe": universe_status["coverage"],

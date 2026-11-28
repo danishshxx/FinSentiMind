@@ -1470,7 +1470,12 @@ async function loadHealth(force) {
   banner.innerHTML = "Menjalankan validator dataset…";
   $("#health-cards").innerHTML = "";
   try {
-    state.health = await api("/data/health");
+    const [health, readiness] = await Promise.all([
+      api("/data/health"),
+      api("/data/readiness").catch(() => null),
+    ]);
+    state.health = health;
+    state.readiness = readiness;
     renderHealth();
   } catch (error) {
     banner.className = "health-banner fail";
@@ -1479,6 +1484,55 @@ async function loadHealth(force) {
     )}</p></div>`;
     toast(error.message, true);
   }
+}
+
+function renderReadiness() {
+  const chips = $("#health-readiness-chips");
+  const dataset = $("#health-readiness-dataset");
+  if (!chips || !dataset) return;
+  const readiness = state.readiness;
+  if (!readiness) {
+    chips.innerHTML = '<span class="muted small">Readiness tidak tersedia.</span>';
+    dataset.innerHTML = "";
+    return;
+  }
+  const counts = readiness.dataset_status_counts || {};
+  const order = ["VERIFIED", "PARTIAL", "PROXY", "UNAVAILABLE", "STALE"];
+  chips.innerHTML = order
+    .map((status) => {
+      const tone =
+        status === "VERIFIED" ? "pass"
+        : status === "PARTIAL" ? "warn"
+        : status === "PROXY" ? "info"
+        : status === "STALE" ? "warn"
+        : "fail";
+      return `<span class="hc badge-${tone}">${status} ${counts[status] ?? 0}</span>`;
+    })
+    .join("");
+  const byName = {};
+  (readiness.datasets || []).forEach((entry) => {
+    byName[entry.dataset] = entry;
+  });
+  const statusOf = (name) => (byName[name] || {}).status || "—";
+  const acq = readiness.acquisition || {};
+  const rows = {
+    "EOD markets": statusOf("eod_ohlcv"),
+    "Universe": statusOf("idx_universe"),
+    "Corporate actions": statusOf("corporate_actions"),
+    "Fundamentals": statusOf("fundamentals"),
+    "News": statusOf("news"),
+    "Sentiment": statusOf("sentiment"),
+    "Capital flow": statusOf("capital_flow"),
+    "Capital flow proxy": statusOf("capital_flow_proxy"),
+    "Macro": statusOf("macro"),
+    "Provider": acq.provider || "—",
+    "Latest EOD": acq.last_date ? fmtDate(acq.last_date) : "—",
+    "Failed tickers": (acq.failed || []).length ? (acq.failed || []).join(", ") : "0",
+    "Price basis": acq.price_basis || "—",
+  };
+  dataset.innerHTML = Object.entries(rows)
+    .map(([key, value]) => `<dt>${escapeHtml(key)}</dt><dd>${escapeHtml(String(value))}</dd>`)
+    .join("");
 }
 
 function renderHealth() {
@@ -1586,6 +1640,7 @@ function renderHealth() {
     .join("");
 
   renderHealthChecks();
+  renderReadiness();
 }
 
 function renderHealthChecks() {

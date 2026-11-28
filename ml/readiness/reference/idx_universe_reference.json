@@ -4,7 +4,7 @@
   "reference_url": "https://id.wikipedia.org/wiki/Daftar_perusahaan_yang_tercatat_di_Bursa_Efek_Indonesia",
   "reference_license": "CC BY-SA 4.0 (attribution required)",
   "authority": "community reference, NOT an exchange decree",
-  "retrieved_at": "2026-11-28T15:27:29.013312+00:00",
+  "retrieved_at": "2026-11-28T22:13:32.498952+00:00",
   "status": "PARTIAL",
   "instrument_count": 941,
   "tickers": [
@@ -950,10 +950,364 @@
     "ZONE",
     "ZYRX"
   ],
+  "instruments": [
+    {
+      "ticker": "ADMR",
+      "company_name": "Alamtri Minerals Indonesia Tbk",
+      "listing_date": "2022-01-03",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 40882331500
+    },
+    {
+      "ticker": "ADRO",
+      "company_name": "Alamtri Resources Indonesia Tb",
+      "listing_date": "2008-07-16",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 30758665900
+    },
+    {
+      "ticker": "AKRA",
+      "company_name": "AKR Corporindo Tbk.",
+      "listing_date": "1994-10-03",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 20073474600
+    },
+    {
+      "ticker": "AMMN",
+      "company_name": "Amman Mineral Internasional Tb",
+      "listing_date": "2023-07-07",
+      "board": "Utama",
+      "sector": "Basic Materials",
+      "shares_outstanding": 72518217656
+    },
+    {
+      "ticker": "AMRT",
+      "company_name": "Sumber Alfaria Trijaya Tbk.",
+      "listing_date": "2009-01-15",
+      "board": "Utama",
+      "sector": "Consumer Non-Cyclicals",
+      "shares_outstanding": 41524501700
+    },
+    {
+      "ticker": "ANTM",
+      "company_name": "Aneka Tambang Tbk.",
+      "listing_date": "1997-11-27",
+      "board": "Utama",
+      "sector": "Basic Materials",
+      "shares_outstanding": 24030764725
+    },
+    {
+      "ticker": "ASII",
+      "company_name": "Astra International Tbk.",
+      "listing_date": "1990-04-04",
+      "board": "Utama",
+      "sector": "Industrials",
+      "shares_outstanding": 40483553140
+    },
+    {
+      "ticker": "PTBA",
+      "company_name": "Bukit Asam Tbk.",
+      "listing_date": "2002-12-23",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 11520659250
+    },
+    {
+      "ticker": "BBCA",
+      "company_name": "Bank Central Asia Tbk.",
+      "listing_date": "2000-05-31",
+      "board": "Utama",
+      "sector": "Financials",
+      "shares_outstanding": 122042299500
+    },
+    {
+      "ticker": "BBNI",
+      "company_name": "Bank Negara Indonesia (Persero) Tbk.",
+      "listing_date": "1996-11-25",
+      "board": "Utama",
+      "sector": "Financials",
+      "shares_outstanding": 36924339786
+    },
+    {
+      "ticker": "BBRI",
+      "company_name": "Bank Rakyat Indonesia (Persero) Tbk.",
+      "listing_date": "2003-11-10",
+      "board": "Utama",
+      "sector": "Financials",
+      "shares_outstanding": 150043411587
+    },
+    {
+      "ticker": "BBTN",
+      "company_name": "Bank Tabungan Negara (Persero)",
+      "listing_date": "2009-12-17",
+      "board": "Utama",
+      "sector": "Financials",
+      "shares_outstanding": 13894099969
+    },
+    {
+      "ticker": "BMRI",
+      "company_name": "Bank Mandiri (Persero) Tbk.",
+      "listing_date": "2003-07-14",
+      "board": "Utama",
+      "sector": "Financials",
+      "shares_outstanding": 92399999996
+    },
+    {
+      "ticker": "BRPT",
+      "company_name": "Barito Pacific Tbk.",
+      "listing_date": "1993-10-01",
+      "board": "Utama",
+      "sector": "Basic Materials",
+      "shares_outstanding": 93747218044
+    },
+    {
+      "ticker": "BUMI",
+      "company_name": "Bumi Resources Tbk.",
+      "listing_date": "1990-07-30",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 371322136553
+    },
+    {
+      "ticker": "CPIN",
+      "company_name": "Charoen Pokphand Indonesia Tbk",
+      "listing_date": "1991-03-18",
+      "board": "Utama",
+      "sector": "Consumer Non-Cyclicals",
+      "shares_outstanding": 16398000000
+    },
+    {
+      "ticker": "CUAN",
+      "company_name": "Petrindo Jaya Kreasi Tbk.",
+      "listing_date": "2023-03-08",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 11241890000
+    },
+    {
+      "ticker": "DEWA",
+      "company_name": "Darma Henwa Tbk",
+      "listing_date": "2007-09-26",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 21853733792
+    },
+    {
+      "ticker": "EMTK",
+      "company_name": "Elang Mahkota Teknologi Tbk.",
+      "listing_date": "2010-01-12",
+      "board": "Utama",
+      "sector": "Technology",
+      "shares_outstanding": 61316751483
+    },
+    {
+      "ticker": "ESSA",
+      "company_name": "ESSA Industries Indonesia Tbk.",
+      "listing_date": "2012-02-01",
+      "board": "Utama",
+      "sector": "Basic Materials",
+      "shares_outstanding": 17226975700
+    },
+    {
+      "ticker": "EXCL",
+      "company_name": "XLSMART Telecom Sejahtera Tbk",
+      "listing_date": "2005-09-29",
+      "board": "Utama",
+      "sector": "Infrastructure",
+      "shares_outstanding": 13128430665
+    },
+    {
+      "ticker": "GOTO",
+      "company_name": "GoTo Gojek Tokopedia Tbk.",
+      "listing_date": "2022-04-11",
+      "board": "Ekonomi Baru",
+      "sector": "Technology",
+      "shares_outstanding": 1140573267220
+    },
+    {
+      "ticker": "HRTA",
+      "company_name": "Hartadinata Abadi Tbk.",
+      "listing_date": "2017-06-21",
+      "board": "Utama",
+      "sector": "Consumer Cyclicals",
+      "shares_outstanding": 4605262400
+    },
+    {
+      "ticker": "ICBP",
+      "company_name": "Indofood CBP Sukses Makmur Tbk",
+      "listing_date": "2010-10-07",
+      "board": "Utama",
+      "sector": "Consumer Non-Cyclicals",
+      "shares_outstanding": 11661908000
+    },
+    {
+      "ticker": "INCO",
+      "company_name": "Vale Indonesia Tbk.",
+      "listing_date": "1990-05-16",
+      "board": "Utama",
+      "sector": "Basic Materials",
+      "shares_outstanding": 10539784534
+    },
+    {
+      "ticker": "INDF",
+      "company_name": "Indofood Sukses Makmur Tbk.",
+      "listing_date": "1994-07-14",
+      "board": "Utama",
+      "sector": "Consumer Non-Cyclicals",
+      "shares_outstanding": 8780426500
+    },
+    {
+      "ticker": "INDY",
+      "company_name": "Indika Energy Tbk.",
+      "listing_date": "2008-06-11",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 5210192000
+    },
+    {
+      "ticker": "INKP",
+      "company_name": "Indah Kiat Pulp & Paper Tbk.",
+      "listing_date": "1990-07-16",
+      "board": "Utama",
+      "sector": "Basic Materials",
+      "shares_outstanding": 5470982941
+    },
+    {
+      "ticker": "ISAT",
+      "company_name": "Indosat Tbk.",
+      "listing_date": "1994-10-19",
+      "board": "Utama",
+      "sector": "Infrastructure",
+      "shares_outstanding": 32250810957
+    },
+    {
+      "ticker": "ITMG",
+      "company_name": "Indo Tambangraya Megah Tbk.",
+      "listing_date": "2007-12-18",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 1129925000
+    },
+    {
+      "ticker": "JPFA",
+      "company_name": "Japfa Comfeed Indonesia Tbk.",
+      "listing_date": "1989-10-23",
+      "board": "Utama",
+      "sector": "Consumer Non-Cyclicals",
+      "shares_outstanding": 11726575201
+    },
+    {
+      "ticker": "KLBF",
+      "company_name": "Kalbe Farma Tbk.",
+      "listing_date": "1991-07-30",
+      "board": "Utama",
+      "sector": "Healthcare",
+      "shares_outstanding": 46875122110
+    },
+    {
+      "ticker": "MAPI",
+      "company_name": "Mitra Adiperkasa Tbk.",
+      "listing_date": "2004-11-10",
+      "board": "Utama",
+      "sector": "Consumer Cyclicals",
+      "shares_outstanding": 16600000000
+    },
+    {
+      "ticker": "MBMA",
+      "company_name": "Merdeka Battery Materials Tbk.",
+      "listing_date": "2023-04-18",
+      "board": "Pengembangan",
+      "sector": "Basic Materials",
+      "shares_outstanding": 107995419900
+    },
+    {
+      "ticker": "MDKA",
+      "company_name": "Merdeka Copper Gold Tbk.",
+      "listing_date": "2015-06-19",
+      "board": "Utama",
+      "sector": "Basic Materials",
+      "shares_outstanding": 24472983771
+    },
+    {
+      "ticker": "MEDC",
+      "company_name": "Medco Energi Internasional Tbk",
+      "listing_date": "1994-10-12",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 25136231252
+    },
+    {
+      "ticker": "NCKL",
+      "company_name": "Trimegah Bangun Persada Tbk.",
+      "listing_date": "2023-04-12",
+      "board": "Utama",
+      "sector": "Basic Materials",
+      "shares_outstanding": 63098600000
+    },
+    {
+      "ticker": "PGAS",
+      "company_name": "Perusahaan Gas Negara Tbk.",
+      "listing_date": "2003-12-15",
+      "board": "Utama",
+      "sector": "Energy",
+      "shares_outstanding": 24241508196
+    },
+    {
+      "ticker": "PGEO",
+      "company_name": "Pertamina Geothermal Energy Tb",
+      "listing_date": "2023-02-24",
+      "board": "Utama",
+      "sector": "Infrastructure",
+      "shares_outstanding": 41508024149
+    },
+    {
+      "ticker": "SCMA",
+      "company_name": "Surya Citra Media Tbk.",
+      "listing_date": "2002-07-16",
+      "board": "Utama",
+      "sector": "Consumer Cyclicals",
+      "shares_outstanding": 73970569505
+    },
+    {
+      "ticker": "TLKM",
+      "company_name": "Telkom Indonesia (Persero) Tbk.",
+      "listing_date": "1995-11-14",
+      "board": "Utama",
+      "sector": "Infrastructure",
+      "shares_outstanding": 99062216600
+    },
+    {
+      "ticker": "UNTR",
+      "company_name": "United Tractors Tbk.",
+      "listing_date": "1989-09-19",
+      "board": "Utama",
+      "sector": "Industrials",
+      "shares_outstanding": 3730135136
+    },
+    {
+      "ticker": "UNVR",
+      "company_name": "Unilever Indonesia Tbk.",
+      "listing_date": "1982-01-11",
+      "board": "Utama",
+      "sector": "Consumer Non-Cyclicals",
+      "shares_outstanding": 38150000000
+    },
+    {
+      "ticker": "WIFI",
+      "company_name": "Solusi Sinergi Digital Tbk.",
+      "listing_date": "2020-12-30",
+      "board": "Pengembangan",
+      "sector": "Technology",
+      "shares_outstanding": 2359355118
+    }
+  ],
   "limitations": [
     "Community-maintained table; not an exchange decree.",
     "May omit recent listings or delistings.",
     "Used to measure coverage, never as an authoritative feed."
   ],
-  "note": "Ticker-only snapshot for reproducible offline coverage measurement. Regenerate the full table via python -m ml.readiness.universe_reference."
+  "note": "Full ticker list for reproducible coverage measurement; metadata retained only for tracked instruments. Regenerate via python -m ml.readiness.universe_reference."
 }

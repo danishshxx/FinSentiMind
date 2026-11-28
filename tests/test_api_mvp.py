@@ -207,6 +207,8 @@ def test_data_readiness_endpoint_reports_explicit_statuses(client: TestClient):
     # Observations, derivations and proxies stay in separate blocks.
     assert {"observations", "derived", "proxies"}.issubset(payload)
     assert payload["dataset_status_counts"].keys() == set(payload["status_vocabulary"])
+    # TASK 123 acquisition provenance block is present and additive.
+    assert "acquisition" in payload
 
 
 def test_instrument_master_endpoints(client: TestClient):

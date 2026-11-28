@@ -26,8 +26,9 @@ Prinsip utama:
 | Stock Explorer | Ada | 30 ticker, pencarian, sorting, sector, watchlist |
 | Historical OHLCV Chart | Ada | Candlestick + volume, rentang 1M/3M/6M/1Y/All |
 | Watchlist | Ada | Disimpan di `localStorage` browser |
-| Data Health | Ada | Memakai ulang validator TASK 106 |
+| Data Health | Ada | Memakai ulang validator TASK 106 + panel Data Readiness (TASK 123) |
 | Safe dataset refresh | Ada | Staging, validasi, generation berversi, rollback |
+| Local EOD acquisition | Ada | `python -m ml.acquisition.generation` (tanpa Supabase) |
 | Read-only API | Ada | FastAPI di bawah `/api` |
 | Frontend/backend integration | Ada | Frontend statis disajikan oleh FastAPI |
 

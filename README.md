@@ -90,6 +90,7 @@ Current baseline: **501 passed**, 5 pre-existing Pydantic warnings.
 - `docs/DATA_QUALITY_AUDIT.md`
 - `docs/REFRESH_ACCEPTANCE.md`
 - `docs/DATA_SOURCE_READINESS.md`
+- `docs/DATA_ACQUISITION_ACTIVATION.md`
 
 Screenshots: `docs/screenshots/final-product-acceptance/`.
 

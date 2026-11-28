@@ -115,3 +115,23 @@ venv\Scripts\python -m ml.readiness.universe_reference
 ```
 
 See `docs/DATA_SOURCE_READINESS.md` for the full readiness report.
+
+## Instrument master (TASK 123)
+
+`ml/acquisition/instruments.py` builds a tracked instrument master
+(`ml/data/universe/instrument_master.json`) with explicit classification:
+
+- `instrument_type` is `equity` / `etf` / `warrant` / `bond` / `right` / `reit`
+  / `unknown`, derived only from name/board evidence. A validator rejects an
+  ETF/warrant/bond/right/REIT name that is labelled `equity`.
+- Every record carries `instrument_id`, ticker, listing status, source
+  provenance, verification status and `last_verified_at`.
+- Completeness stays `false`: the official IDX securities endpoint is HTTP 403.
+
+Result on the 45 tracked names: 40 `equity`, 5 `unknown` (reference name lacked
+the `Tbk.` marker), 44 metadata-verified, 1 (`AADI`) documented without
+reference metadata. No metadata is invented.
+
+```bat
+venv\Scripts\python -m ml.acquisition.instruments
+```

@@ -180,3 +180,19 @@ python -m ml.readiness.report
 - Dense news coverage; sentiment remains sparse and is reported as PARTIAL.
 - A fresh EOD refresh to move `eod_ohlcv` from STALE back to VERIFIED (owner
   approval required; intentionally not run here).
+
+## 11. TASK 123 outcome (2026-11-29)
+
+The local acquisition path was implemented and executed. Key deltas:
+
+| Field | Before | After |
+|---|---|---|
+| Latest EOD date | 2026-11-13 | **2026-11-27** |
+| `eod_ohlcv` status | STALE | **VERIFIED** |
+| Rows | 15,018 | 15,318 |
+| Sessions | 502 | 512 |
+| Generation | `idx30_calendar_v2_20261116` | `task123_idx30_v2_20261129` |
+
+News was acquired locally from RSS (370 articles, 10 alias-mapped). Macro
+(World Bank annual) is now available as context. Fundamentals and capital-flow
+actuals remain UNAVAILABLE. See `docs/DATA_ACQUISITION_ACTIVATION.md`.
