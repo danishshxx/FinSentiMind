@@ -841,6 +841,98 @@ class MarketDataRepository:
             ],
         }
 
+    # ------------------------------------------------------------------
+    # Data readiness (TASK 122 source + coverage status)
+    # ------------------------------------------------------------------
+    def data_readiness(
+        self,
+        freshness_threshold_days: int = 7,
+        as_of_date: Optional[date] = None,
+    ) -> Dict[str, Any]:
+        """Dataset availability and coverage with explicit statuses.
+
+        Statuses: VERIFIED, PARTIAL, PROXY, UNAVAILABLE, STALE. This view only
+        reports what exists on disk; it never invents coverage.
+        """
+        from ml.readiness.report import build_readiness_report
+
+        base = self._base if not self._base.empty else None
+        sentiment: Optional[pd.DataFrame] = None
+        if self.sentiment_path.exists():
+            try:
+                sentiment = pd.read_parquet(self.sentiment_path)
+            except Exception:  # pragma: no cover - optional artifact
+                sentiment = None
+
+        inventory = None
+        inventory_path = (
+            PROJECT_ROOT / "ml" / "data" / "universe" / "instrument_inventory.json"
+        )
+        if inventory_path.is_file():
+            try:
+                inventory = json.loads(inventory_path.read_text(encoding="utf-8"))
+            except Exception:  # pragma: no cover - malformed inventory
+                inventory = None
+
+        universe_reference = None
+        reference_path = (
+            PROJECT_ROOT / "ml" / "readiness" / "reference"
+            / "idx_universe_reference.json"
+        )
+        if reference_path.is_file():
+            try:
+                payload = json.loads(reference_path.read_text(encoding="utf-8"))
+                universe_reference = {
+                    "reference_name": payload.get("reference_name"),
+                    "status": payload.get("status") or payload.get("reference_status"),
+                    "tickers": payload.get("tickers"),
+                    "instruments": payload.get("instruments", []),
+                }
+            except Exception:  # pragma: no cover - malformed reference
+                universe_reference = None
+
+        price_panel = None
+        normalized = (
+            PROJECT_ROOT / "ml" / "data" / "universe" / "normalized"
+            / "prices_universe.parquet"
+        )
+        if normalized.is_file():
+            try:
+                price_panel = pd.read_parquet(normalized)
+            except Exception:  # pragma: no cover - optional artifact
+                price_panel = None
+
+        mapping_report = None
+        articles = None
+        pending_reports = sorted(
+            (PROJECT_ROOT / "ml" / "reports").glob("pending_news_*.json")
+        )
+        if pending_reports:
+            try:
+                mapping_report = json.loads(
+                    pending_reports[-1].read_text(encoding="utf-8")
+                )
+                rows = (
+                    list(mapping_report.get("pending_articles") or [])
+                    + list(mapping_report.get("quarantined_articles") or [])
+                )
+                articles = pd.DataFrame(rows) if rows else None
+            except Exception:  # pragma: no cover - malformed audit
+                mapping_report = None
+                articles = None
+
+        return build_readiness_report(
+            base=base,
+            sentiment=sentiment,
+            articles=articles,
+            inventory=inventory,
+            universe_reference=universe_reference,
+            price_panel=price_panel,
+            mapping_report=mapping_report,
+            as_of=as_of_date or date.today(),
+            freshness_days=freshness_threshold_days,
+        )
+
 
 def _latest_row(row: Any) -> Dict[str, Any]:
     return {

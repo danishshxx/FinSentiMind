@@ -131,6 +131,22 @@ def data_health(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
+@router.get(
+    "/data/readiness",
+    summary="Dataset availability and coverage status (TASK 122)",
+)
+def data_readiness(
+    request: Request,
+    freshness_days: int = Query(default=7, ge=0, le=365),
+) -> dict:
+    """Per-dataset status: VERIFIED, PARTIAL, PROXY, UNAVAILABLE or STALE."""
+    repo = get_repository(request)
+    try:
+        return repo.data_readiness(freshness_threshold_days=freshness_days)
+    except DataUnavailableError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
 @router.get("/instruments", summary="Auditable instrument master data")
 def list_instruments(request: Request) -> dict:
     master = get_repository(request).instrument_master

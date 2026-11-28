@@ -191,6 +191,24 @@ def test_data_health_endpoint(client: TestClient):
     assert payload["notes"]
 
 
+def test_data_readiness_endpoint_reports_explicit_statuses(client: TestClient):
+    response = client.get("/api/data/readiness", params={"freshness_days": 7})
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["status_vocabulary"] == [
+        "VERIFIED", "PARTIAL", "PROXY", "UNAVAILABLE", "STALE",
+    ]
+    datasets = {item["dataset"]: item for item in payload["datasets"]}
+    assert "eod_ohlcv" in datasets
+    assert datasets["eod_ohlcv"]["status"] in payload["status_vocabulary"]
+    # No fundamentals are installed in the fixture: must be UNAVAILABLE.
+    assert datasets["fundamentals"]["status"] == "UNAVAILABLE"
+    assert datasets["capital_flow"]["status"] == "UNAVAILABLE"
+    # Observations, derivations and proxies stay in separate blocks.
+    assert {"observations", "derived", "proxies"}.issubset(payload)
+    assert payload["dataset_status_counts"].keys() == set(payload["status_vocabulary"])
+
+
 def test_instrument_master_endpoints(client: TestClient):
     listing = client.get("/api/instruments")
     assert listing.status_code == 200

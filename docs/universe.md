@@ -92,3 +92,26 @@ Commands:
 venv\Scripts\python -m ml.universe.inventory --output ml\data\universe\instrument_inventory.json
 venv\Scripts\python -m ml.universe.refresh --end 2026-11-16
 ```
+
+## Coverage measurement (TASK 122, 2026-11-28)
+
+The official IDX securities endpoint is still blocked (HTTP 403). Universe
+coverage is therefore measured against a public reference and reported honestly:
+
+| Metric | Value |
+|---|---|
+| Reference (Indonesian Wikipedia, CC BY-SA) | 941 instruments |
+| Documented scope (IDXL45) | 45 |
+| Covered in reference | 44 (4.68%) |
+| Documented ticker absent from reference | `AADI` |
+| Inventory `complete` | false |
+
+The reference is a measurement aid, **not an exchange decree**. Coverage
+against the full exchange remains unresolved by design until the official list
+is retrievable.
+
+```bat
+venv\Scripts\python -m ml.readiness.universe_reference
+```
+
+See `docs/DATA_SOURCE_READINESS.md` for the full readiness report.

@@ -34,3 +34,23 @@ or retrievable source), **BLOCKED** (source refused access).
 - Sentiment coverage is sparse (8 of 15,018 rows in the active generation).
 - yfinance may revise historical rows; re-ingestion is idempotent but not a
   point-in-time archive.
+
+## TASK 122 re-probe (2026-11-28)
+
+Sources were re-probed from the local environment. Results are current facts:
+
+| Source | Result this sprint |
+|---|---|
+| IDX `GetSecuritiesStock` / `GetStockSummary` / `GetCompanyProfiles` | HTTP 403 |
+| IDX `FinancialReport/GetFinancialReport` | HTTP 403 |
+| yfinance `.JK` (`BBCA.JK`) | reachable; 9 sessions returned |
+| World Bank Open Data (GDP, CPI) | HTTP 200 (lastupdated 2026-11-11) |
+| CNBC / Antara RSS, CNBC / Kontan search | HTTP 200 |
+| Indonesian Wikipedia listed-companies table | HTTP 200 (~941 instruments) |
+| Bank Indonesia JISDOR | connection reset |
+| BPS WebAPI | 404 without a registered key |
+| FRED API / CSV | HTTP 400 (no key) / RemoteDisconnected |
+
+The community reference is used only to *measure* universe coverage and is
+explicitly not authoritative. See `docs/DATA_SOURCE_READINESS.md` and
+`python -m ml.readiness.catalog` for the full field-level matrix.
