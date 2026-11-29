@@ -45,6 +45,7 @@ from ml.preprocessing.build_base_dataset import run_build
 from ml.preprocessing.daily_sentiment import build_daily_sentiment_dataset
 from ml.preprocessing.dataset_store import (
     GENERATION_MANIFEST,
+    materialize_generation,
     publish_generation,
     read_active_manifest,
     write_json_atomic,
@@ -86,6 +87,7 @@ class BuildConfig:
     timeout: float = 30.0
     overlap_days: int = 5
     publish: bool = True
+    candidate: bool = False
     acquire_news: bool = True
     ingest_macro: bool = True
     accept_corrections: bool = False
@@ -379,7 +381,33 @@ def run_local_build(config: Optional[BuildConfig] = None) -> BuildOutcome:
 
     # 17. Publication (only on success)
     published = None
-    if failure is None and config.publish:
+    if failure is None and config.candidate:
+        # Candidate: materialize with checksums but do NOT touch active.json.
+        try:
+            published = materialize_generation(
+                staging,
+                config.data_root,
+                run_id,
+                metadata={
+                    "refreshed_at": _utc_now(),
+                    "data_as_of": data_as_of,
+                    "notes": [
+                        "Candidate generation (TASK 124); active.json untouched.",
+                        f"universe_scope={config.universe_scope}",
+                        f"feature_version={config.feature_version}",
+                    ],
+                },
+            )
+            stage("candidate_materialize", "ok",
+                  generation=str(published.path), data_as_of=data_as_of)
+            status = "CANDIDATE"
+            exit_code = EXIT_OK
+        except Exception as exc:
+            failure = f"Candidate materialization failed: {exc}"
+            stage("candidate_materialize", "failed", error=failure)
+            status = "FAILED"
+            exit_code = EXIT_GATE_BLOCKED
+    elif failure is None and config.publish:
         try:
             published = publish_generation(
                 staging,
@@ -413,11 +441,12 @@ def run_local_build(config: Optional[BuildConfig] = None) -> BuildOutcome:
 
     report = {
         "schema_version": 1,
-        "task": "TASK 123",
+        "task": "TASK 124" if config.candidate else "TASK 123",
         "run_id": run_id,
         "generated_at": _utc_now(),
         "status": status,
-        "published": published is not None,
+        "published": published is not None and not config.candidate,
+        "candidate": config.candidate,
         "data_as_of": data_as_of,
         "universe_scope": config.universe_scope,
         "tickers_requested": len(tickers),
@@ -525,6 +554,22 @@ def _carry_forward_sentiment(
 
 
 def _tracked_tickers() -> List[str]:
+    """Default acquisition universe: the verified official equity universe.
+
+    Falls back to the documented IDX30 list only if the official snapshot is
+    unavailable.
+    """
+    try:
+        from ml.acquisition.universe_expansion import (
+            TIER_ACTIVE_LISTED,
+            build_expansion_plan,
+        )
+
+        plan = build_expansion_plan(TIER_ACTIVE_LISTED)
+        if plan.universe:
+            return list(plan.universe)
+    except Exception as exc:  # pragma: no cover - optional snapshot
+        logger.warning("Official universe unavailable (%s); using IDX30.", exc)
     from app.core.aliases import WATCH_TICKERS
 
     return list(WATCH_TICKERS)
@@ -571,11 +616,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--run-id", default=None)
     parser.add_argument("--start", default="2024-10-07")
     parser.add_argument("--end", default=None)
-    parser.add_argument("--universe-scope", default="IDX30")
+    parser.add_argument("--universe-scope", default="ACTIVE_LISTED")
     parser.add_argument("--freshness-days", type=int, default=7)
     parser.add_argument("--rate-limit", type=float, default=1.0)
     parser.add_argument("--retries", type=int, default=3)
     parser.add_argument("--no-publish", action="store_true")
+    parser.add_argument(
+        "--candidate", action="store_true",
+        help="Materialize into generations/ with checksums but leave active.json "
+             "untouched (candidate generation).",
+    )
     parser.add_argument("--no-news", action="store_true")
     parser.add_argument("--no-macro", action="store_true")
     parser.add_argument(
@@ -597,7 +647,8 @@ def main(argv: Optional[List[str]] = None) -> int:
         freshness_days=args.freshness_days,
         rate_limit_seconds=args.rate_limit,
         retries=args.retries,
-        publish=not args.no_publish,
+        publish=not (args.no_publish or args.candidate),
+        candidate=args.candidate,
         acquire_news=not args.no_news,
         ingest_macro=not args.no_macro,
         accept_corrections=args.accept_corrections,

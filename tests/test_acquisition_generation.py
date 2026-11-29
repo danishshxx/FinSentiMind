@@ -150,6 +150,30 @@ def test_local_build_no_publish_builds_only(patched, tmp_path):
     assert read_active_manifest(tmp_path / "data") is None
 
 
+def test_candidate_generation_materializes_without_activating(patched, tmp_path):
+    """Candidate mode writes a checksummed generation but never touches active.json."""
+    first = run_local_build(_config(tmp_path, run_id="active-gen"))
+    assert first.status == "SUCCESS"
+    active_before = read_active_manifest(tmp_path / "data")
+    assert active_before["run_id"] == "active-gen"
+
+    outcome = run_local_build(
+        _config(tmp_path, run_id="candidate-gen", publish=False, candidate=True)
+    )
+    assert outcome.status == "CANDIDATE", outcome.report.get("failure_reason")
+    # A generation dir with a manifest exists...
+    gen_dir = tmp_path / "data" / "generations" / "candidate-gen"
+    assert gen_dir.is_dir()
+    assert (gen_dir / "generation.json").is_file()
+    # ...but active.json still points at the previous generation.
+    active_after = read_active_manifest(tmp_path / "data")
+    assert active_after["run_id"] == "active-gen"
+    # The candidate verifies with checksums.
+    from ml.preprocessing.dataset_store import verify_generation
+    verification = verify_generation(tmp_path / "data", "candidate-gen")
+    assert verification["valid"] is True
+
+
 def test_rollback_after_publication(patched, tmp_path):
     first = run_local_build(_config(tmp_path, run_id="gen-one"))
     assert first.status == "SUCCESS"

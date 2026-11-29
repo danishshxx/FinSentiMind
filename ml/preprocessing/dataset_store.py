@@ -238,6 +238,55 @@ def staging_dir(root: Path | str, run_id: str) -> Path:
     return Path(root) / STAGING_DIR / run_id
 
 
+def materialize_generation(
+    staging: Path | str,
+    root: Path | str,
+    run_id: str,
+    metadata: Optional[Dict[str, Any]] = None,
+) -> PublishedGeneration:
+    """Move a validated staging dir into generations/ WITHOUT activating it.
+
+    The generation gets its manifest and per-artifact checksums, so it can be
+    verified and inspected, but ``active.json`` is left untouched. Used for
+    candidate generations that must pass every downstream gate before the owner
+    switches the active pointer.
+    """
+    staging = Path(staging)
+    root = Path(root)
+    validate_run_id(run_id)
+    require_artifacts(staging)
+
+    destination = generation_dir(root, run_id)
+    if destination.exists():
+        raise DatasetStoreError(f"Generation already exists: {destination}")
+    destination.parent.mkdir(parents=True, exist_ok=True)
+
+    artifacts = artifact_manifest(staging)
+    relative = destination.resolve().relative_to(root.resolve()).as_posix()
+    manifest = {
+        "schema_version": SCHEMA_VERSION,
+        "run_id": run_id,
+        "generation": relative,
+        "published_at": None,
+        "refreshed_at": (metadata or {}).get("refreshed_at"),
+        "data_as_of": (metadata or {}).get("data_as_of"),
+        "artifacts": artifacts,
+        "notes": [
+            *(metadata or {}).get("notes", []),
+            "candidate generation (not activated)",
+        ],
+    }
+
+    try:
+        os.replace(staging, destination)
+    except OSError:
+        shutil.move(str(staging), str(destination))
+
+    write_json_atomic(destination / GENERATION_MANIFEST, manifest)
+    logger.info("Materialized candidate generation %s at %s", run_id, destination)
+    return PublishedGeneration(path=destination, manifest=manifest)
+
+
 def publish_generation(
     staging: Path | str,
     root: Path | str,
