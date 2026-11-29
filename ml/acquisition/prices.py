@@ -173,6 +173,22 @@ def build_clean_prices(
         working[column] = pd.to_numeric(working[column], errors="raise")
     working["volume"] = working["volume"].astype("int64")
 
+    # Split off provider history that precedes the verified calendar window.
+    # Those rows cannot be treated as verified exchange sessions; keep them in a
+    # separate archive instead of silently accepting them.
+    extended_rows = 0
+    if calendar_source is not None:
+        calendar_start = getattr(calendar_source, "effective_from", None)
+        if calendar_start is not None:
+            before = working["trading_date"].dt.date < calendar_start
+            extended_rows = int(before.sum())
+            working = working[~before].copy()
+            if working.empty:
+                raise PriceBuildError(
+                    "All rows predate the verified calendar; nothing to publish. "
+                    f"{extended_rows} row(s) belong to the extended archive only."
+                )
+
     try:
         filtered, audit = filter_exchange_closures(working, calendar_source=calendar_source)
     except ExchangeClosureContradictionError as exc:
@@ -198,6 +214,7 @@ def build_clean_prices(
             "first_date": _date_string(clean["trading_date"].min()) if not clean.empty else None,
             "last_date": _date_string(clean["trading_date"].max()) if not clean.empty else None,
             "closure_rows_excluded": int(len(audit)),
+            "pre_calendar_rows_excluded": extended_rows,
             "calendar_version": calendar_version,
             "duplicates": dup_metrics,
             "corporate_actions": split_info,
