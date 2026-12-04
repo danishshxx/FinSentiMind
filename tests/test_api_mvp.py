@@ -62,6 +62,15 @@ def test_stock_explorer_filters(client: TestClient):
     invalid = client.get("/api/stocks", params={"order": "sideways"})
     assert invalid.status_code == 422
 
+    page = client.get("/api/stocks", params={"limit": 1, "offset": 0}).json()
+    assert page["total"] == 3
+    assert page["returned"] == 1
+
+    series = client.get("/api/stocks/series", params={"limit": 2})
+    assert series.status_code == 200
+    assert series.json()["count"] == 3
+    assert len(series.json()["series"]["AAA"]) == 2
+
 
 def test_stock_detail_and_404(client: TestClient):
     detail = client.get("/api/stocks/AAA")

@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 import pandas as pd
 
-from app.core.aliases import WATCH_TICKERS, tag_tickers_in_text
+from app.core.aliases import NEWS_UNIVERSE_TICKERS, tag_tickers_in_text
 from app.core.logging import get_logger
 from app.services.sentiment_service import analyze_text
 
@@ -161,7 +161,8 @@ def map_article_tickers(
 ) -> Tuple[Optional[str], str, Optional[str]]:
     """Map a single article to one ticker using alias evidence only."""
     tickers = tag_tickers_in_text(
-        article.get("title", ""), watch_tickers=watch_tickers or list(WATCH_TICKERS)
+        article.get("title", ""),
+        watch_tickers=watch_tickers or list(NEWS_UNIVERSE_TICKERS),
     )
     if not tickers:
         return None, MAPPING_UNMATCHED, _REASON_UNMATCHED

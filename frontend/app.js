@@ -479,7 +479,7 @@ async function loadMonitor(force = false) {
   monitor.error = null;
   monitor.data = null;
   const chartHost = $("#monitor-chart");
-  if (chartHost) chartHost.innerHTML = '<div class="empty">Memuat 30 seri OHLCV dari API lokal…</div>';
+  if (chartHost) chartHost.innerHTML = '<div class="empty">Memuat seri OHLCV universe dari API lokal…</div>';
   const meta = $("#monitor-chart-meta");
   if (meta) meta.textContent = "Membangun universe equal-weight dari data lokal…";
   const strip = $("#monitor-strip");
@@ -490,17 +490,11 @@ async function loadMonitor(force = false) {
   try {
     const stocksPayload = await api("/stocks?sort=ticker&order=asc");
     const stocks = stocksPayload.items;
-    const results = await Promise.allSettled(
-      stocks.map((stock) =>
-        api(`/stocks/${encodeURIComponent(stock.ticker)}/ohlcv?limit=2000`)
-      )
-    );
+    const seriesPayload = await api("/stocks/series?limit=2000");
     if (requestId !== monitor.requestId) return;
     const seriesByTicker = {};
-    results.forEach((result, index) => {
-      if (result.status === "fulfilled" && result.value.items.length) {
-        seriesByTicker[stocks[index].ticker] = result.value.items;
-      }
+    Object.entries(seriesPayload.series || {}).forEach(([ticker, items]) => {
+      if (items && items.length) seriesByTicker[ticker] = items;
     });
     const available = Object.keys(seriesByTicker);
     if (available.length < 2) {
@@ -914,9 +908,12 @@ function watchButton(ticker) {
   )}" aria-pressed="${watched}">${watched ? "Watching" : "Watch"}</button>`;
 }
 
-function renderExplorer() {
+function renderExplorer(total = null) {
   const items = state.stocks || [];
-  $("#explorer-count").textContent = `${items.length} ticker ditampilkan`;
+  const totalLabel = total != null && total !== items.length
+    ? `${items.length} dari ${total} ticker ditampilkan`
+    : `${items.length} ticker ditampilkan`;
+  $("#explorer-count").textContent = totalLabel;
   $("#explorer-body").innerHTML =
     items
       .map(
@@ -935,11 +932,12 @@ async function loadExplorer() {
     order: state.explorer.order,
   });
   if (state.explorer.search) params.set("search", state.explorer.search);
+  params.set("limit", "200");
   try {
     const payload = await api(`/stocks?${params.toString()}`);
     if (requestId !== state.explorerRequest) return;
     state.stocks = payload.items;
-    renderExplorer();
+    renderExplorer(payload.total ?? payload.count);
   } catch (error) {
     if (requestId !== state.explorerRequest) return;
     $("#explorer-count").textContent = "Gagal memuat";

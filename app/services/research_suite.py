@@ -35,7 +35,7 @@ class ResearchSuite:
         self.market = market
         self.fundamentals = FundamentalRepository()
         self.flows = CapitalFlowRepository()
-        self.macro = MacroRepository()
+        self.macro = MacroRepository(data_root=market.data_root)
         self.portfolio = PortfolioRepository()
         self.notes = ResearchNoteRepository()
 

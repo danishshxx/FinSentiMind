@@ -14,6 +14,12 @@ from ml.macro.schemas import MACRO_OBSERVATION_COLUMNS, MacroSchemaError
 _PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_DATA_DIR = _PROJECT_ROOT / "ml" / "data" / "macro"
 DEFAULT_PATH = DEFAULT_DATA_DIR / "macro_observations.parquet"
+# The local acquisition pipeline writes its side artifact here (see
+# ``ml/acquisition/generation.py``). Reading it as a fallback keeps the macro
+# endpoint available without duplicating the file or changing the pipeline.
+FALLBACK_PATH = (
+    _PROJECT_ROOT / "ml" / "data" / "acquisition" / "macro_observations.parquet"
+)
 
 MARKET_TZ = "Asia/Jakarta"
 
@@ -36,8 +42,22 @@ def _bound(as_of: Optional[Union[str, date, datetime]]) -> Optional[pd.Timestamp
 
 
 class MacroRepository:
-    def __init__(self, path: Path = DEFAULT_PATH) -> None:
-        self.path = path
+    def __init__(
+        self,
+        path: Optional[Path] = None,
+        data_root: Optional[Path] = None,
+    ) -> None:
+        if path is None and data_root is not None:
+            # A caller that pins a data root must not silently read the global
+            # artifact: an isolated dataset without macro stays UNAVAILABLE.
+            path = (
+                Path(data_root)
+                / "acquisition"
+                / "macro_observations.parquet"
+            )
+        elif path is None:
+            path = DEFAULT_PATH if DEFAULT_PATH.exists() else FALLBACK_PATH
+        self.path = Path(path)
 
     @property
     def available(self) -> bool:

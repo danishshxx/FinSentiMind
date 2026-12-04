@@ -161,6 +161,35 @@ def test_list_stocks_filters_and_sorting(repo: MarketDataRepository):
     assert unknown["items"] == []
 
 
+def test_list_stocks_pagination_keeps_total(repo: MarketDataRepository):
+    first = repo.list_stocks(limit=2, offset=0)
+    assert first["count"] == 3
+    assert first["total"] == 3
+    assert first["returned"] == 2
+    assert len(first["items"]) == 2
+
+    second = repo.list_stocks(limit=2, offset=2)
+    assert second["returned"] == 1
+    assert {item["ticker"] for item in first["items"]}.isdisjoint(
+        {item["ticker"] for item in second["items"]}
+    )
+
+
+def test_market_intelligence_is_cached(repo: MarketDataRepository):
+    first = repo.market_intelligence()
+    second = repo.market_intelligence()
+    assert first is second
+
+
+def test_stock_series_batch_is_compact(repo: MarketDataRepository):
+    payload = repo.stock_series_batch(limit=3)
+    assert payload["count"] == 3
+    assert set(payload["series"]) == {"AAA", "BBB", "CCC"}
+    sample = payload["series"]["AAA"][0]
+    assert set(sample) == {"trading_date", "close", "return_1d", "volume"}
+    assert len(payload["series"]["AAA"]) == 3
+
+
 def test_stock_detail_and_sentiment_history(repo: MarketDataRepository):
     detail = repo.stock_detail("bbb")
     assert detail["ticker"] == "BBB"

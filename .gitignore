@@ -188,6 +188,7 @@ docs/_build/
 # ------------------------------------------------------------
 
 .aider*
+.commandcode/
 
 
 # ------------------------------------------------------------
@@ -257,3 +258,6 @@ ml/data/
 
 # Local operational audit logs
 ml/logs/
+
+# Graphify generated output / cache
+graphify-out/

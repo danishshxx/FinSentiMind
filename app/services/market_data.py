@@ -40,6 +40,7 @@ BASE_FILENAME = "base_dataset.parquet"
 PRICES_FILENAME = "prices_clean.parquet"
 SENTIMENT_FILENAME = "daily_sentiment.parquet"
 CALENDAR_FILENAME = "trading_calendar.parquet"
+UNIVERSE_INSTRUMENT_FILENAME = "idx_universe_instruments.json"
 
 PRICE_COLUMNS = ["open", "high", "low", "close", "volume", "return_1d"]
 SENTIMENT_COLUMNS = [
@@ -245,10 +246,28 @@ class MarketDataRepository:
         self.data_root = Path(
             data_dir or os.getenv("FINSENTIMIND_DATA_DIR") or DEFAULT_DATA_DIR
         )
-        try:
-            self.instrument_master = InstrumentMaster.load(
-                instrument_master_path or DEFAULT_INSTRUMENT_PATH
+        if instrument_master_path:
+            master_path: Path = Path(instrument_master_path)
+        else:
+            # Prefer the full-universe master when the data root ships one; the
+            # bundled IDX30 master stays the fallback (tests and minimal setups).
+            universe_master = (
+                self.data_root / "universe" / UNIVERSE_INSTRUMENT_FILENAME
             )
+            shipped_universe = (
+                PROJECT_ROOT / "ml" / "metadata" / UNIVERSE_INSTRUMENT_FILENAME
+            )
+            if universe_master.is_file():
+                master_path = universe_master
+            elif (
+                Path(self.data_root).resolve() == DEFAULT_DATA_DIR.resolve()
+                and shipped_universe.is_file()
+            ):
+                master_path = shipped_universe
+            else:
+                master_path = Path(DEFAULT_INSTRUMENT_PATH)
+        try:
+            self.instrument_master = InstrumentMaster.load(master_path)
         except InstrumentMasterError as exc:
             logger.warning("Instrument master unavailable: %s", exc)
             self.instrument_master = InstrumentMaster.empty()
@@ -262,6 +281,8 @@ class MarketDataRepository:
         self._base = pd.DataFrame()
         self._calendar = pd.DataFrame()
         self._load_error: Optional[str] = None
+        self._intelligence_cache: Optional[Dict[str, Any]] = None
+        self._stock_records_cache: Optional[pd.DataFrame] = None
         self._load()
 
     # ------------------------------------------------------------------
@@ -400,6 +421,8 @@ class MarketDataRepository:
         return agg
 
     def _stock_records(self) -> pd.DataFrame:
+        if self._stock_records_cache is not None:
+            return self._stock_records_cache.copy()
         latest = self._latest_frame()
         meta = self._ticker_meta_frame()
         records = latest.merge(meta, on="ticker", how="left")
@@ -419,7 +442,8 @@ class MarketDataRepository:
         records["completeness_pct"] = records["ticker"].map(
             lambda ticker: (master.get(ticker).completeness_pct if master.get(ticker) else None)
         )
-        return records
+        self._stock_records_cache = records
+        return records.copy()
 
     def _sentiment_within(
         self, ticker: str, start: Optional[date] = None, end: Optional[date] = None
@@ -520,6 +544,8 @@ class MarketDataRepository:
         tickers: Optional[Sequence[str]] = None,
         sort: str = "ticker",
         order: str = "asc",
+        limit: Optional[int] = None,
+        offset: int = 0,
     ) -> Dict[str, Any]:
         records = self._stock_records()
         if search:
@@ -534,10 +560,21 @@ class MarketDataRepository:
         if sort in records.columns:
             records = records.sort_values(sort, ascending=ascending, na_position="last")
 
+        total = int(len(records))
+        offset = max(0, int(offset or 0))
+        if offset:
+            records = records.iloc[offset:]
+        if limit is not None:
+            records = records.iloc[: int(limit)]
+
         items = [_jsonable(_stock_item(row)) for row in records.itertuples(index=False)]
         return {
             "as_of": self.latest_date(),
-            "count": len(items),
+            "count": total,
+            "total": total,
+            "returned": len(items),
+            "offset": offset,
+            "limit": limit,
             "sort": sort,
             "order": "asc" if ascending else "desc",
             "items": items,
@@ -670,8 +707,50 @@ class MarketDataRepository:
         }
 
     def market_intelligence(self) -> Dict[str, Any]:
+        if self._intelligence_cache is None:
+            base = self._require_data()
+            self._intelligence_cache = compute_market_intelligence(
+                base, self.instrument_master
+            )
+        return self._intelligence_cache
+
+    def stock_series_batch(
+        self,
+        tickers: Optional[Sequence[str]] = None,
+        limit: int = 500,
+    ) -> Dict[str, Any]:
+        """Compact multi-ticker price series for the Market Monitor.
+
+        Replaces the previous frontend pattern of one OHLCV request per ticker
+        with a single response carrying only the fields the monitor needs.
+        """
         base = self._require_data()
-        return compute_market_intelligence(base, self.instrument_master)
+        frame = base
+        if tickers:
+            wanted = {t.strip().upper() for t in tickers if t and t.strip()}
+            frame = frame[frame["ticker"].isin(wanted)]
+        if frame.empty:
+            return {"as_of": self.latest_date(), "count": 0, "series": {}}
+
+        limit = max(1, int(limit))
+        occupied = [
+            column
+            for column in ("ticker", "trading_date", "close", "return_1d", "volume")
+            if column in frame.columns
+        ]
+        compact = frame[occupied].sort_values(["ticker", "trading_date"])
+        compact = compact.groupby("ticker", sort=True, group_keys=False).tail(limit)
+
+        series: Dict[str, List[Dict[str, Any]]] = {}
+        for ticker, group in compact.groupby("ticker", sort=True):
+            rows = group.drop(columns=["ticker"]).to_dict("records")
+            series[str(ticker)] = [_jsonable(row) for row in rows]
+        return {
+            "as_of": self.latest_date(),
+            "count": len(series),
+            "limit": limit,
+            "series": series,
+        }
 
     # ------------------------------------------------------------------
     # Data health (reuses the TASK 106 validator)
@@ -948,6 +1027,12 @@ class MarketDataRepository:
             PROJECT_ROOT / "ml" / "data" / "acquisition" / "macro_observations.parquet"
         )
         macro_available = macro_path.is_file()
+        macro_frame: Optional[pd.DataFrame] = None
+        if macro_available:
+            try:
+                macro_frame = pd.read_parquet(macro_path)
+            except Exception:  # pragma: no cover - malformed macro artifact
+                macro_frame = None
 
         return build_readiness_report(
             base=base,
@@ -958,6 +1043,7 @@ class MarketDataRepository:
             price_panel=price_panel,
             mapping_report=mapping_report,
             acquisition_report=acquisition_report,
+            macro=macro_frame,
             macro_available=macro_available,
             as_of=as_of_date or date.today(),
             freshness_days=freshness_threshold_days,

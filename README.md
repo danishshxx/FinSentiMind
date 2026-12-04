@@ -53,8 +53,12 @@ authentication, TLS, rate limiting, and a security review.
 ## Data and safety
 
 - Local Parquet datasets; no live market feed.
+- Full IDX universe tracking: 917 listed tickers in the active generation, with a
+  981-instrument reference master (`ml/metadata/idx_universe_instruments.json`).
 - Immutable refresh generations with SHA-256 manifests and atomic
   `active.json`; legacy flat-file fallback.
+- Free-only refresh path: yfinance `.JK` EOD, public RSS news, and World Bank
+  macro observations. No paid provider subscription is required.
 - Future news becomes `PENDING_FUTURE_SESSION`, never mapped backwards.
 - Missing data stays NULL/UNAVAILABLE; no nullptr-to-zero or fabricated values.
 - Full provider refresh, Supabase writes, and generation publication require
@@ -68,7 +72,7 @@ python -m pytest -q
 node --check frontend/app.js
 ```
 
-Current baseline: **501 passed**, 5 pre-existing Pydantic warnings.
+Current baseline: **648 passed**, 5 pre-existing Pydantic warnings.
 
 ## Documentation
 

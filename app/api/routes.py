@@ -79,6 +79,8 @@ def list_stocks(
     ),
     sort: str = Query(default="ticker"),
     order: str = Query(default="asc", pattern="^(?i)(asc|desc)$"),
+    limit: Optional[int] = Query(default=None, ge=1, le=1000),
+    offset: int = Query(default=0, ge=0),
 ) -> dict:
     parsed_tickers: Optional[List[str]] = None
     if tickers:
@@ -88,7 +90,26 @@ def list_stocks(
         tickers=parsed_tickers,
         sort=sort,
         order=order,
+        limit=limit,
+        offset=offset,
     )
+
+
+@router.get("/stocks/series", summary="Compact multi-ticker price series")
+def stock_series_batch(
+    request: Request,
+    tickers: Optional[str] = Query(
+        default=None,
+        description="Comma-separated ticker filter; all tickers when omitted",
+    ),
+    limit: int = Query(default=500, ge=1, le=2000),
+) -> dict:
+    parsed = (
+        [part.strip().upper() for part in tickers.split(",") if part.strip()]
+        if tickers
+        else None
+    )
+    return get_repository(request).stock_series_batch(parsed, limit=limit)
 
 
 @router.get("/stocks/{ticker}", summary="Single stock snapshot and data quality")

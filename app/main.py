@@ -16,6 +16,8 @@ from fastapi import FastAPI
 from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from starlette.middleware.gzip import GZipMiddleware
+
 from app.api.routes import router
 from app.core.logging import get_logger, setup_logging
 from app.core.security import (
@@ -51,6 +53,7 @@ def create_app(
     repository = MarketDataRepository(data_dir)
     app.state.repository = repository
     app.state.research_suite = ResearchSuite(repository)
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
     app.add_middleware(SecurityHeadersMiddleware)
     app.add_middleware(AuditLogMiddleware)
 
