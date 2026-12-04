@@ -1,0 +1,771 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="FinSentiMind — terminal riset ekuitas IDX berbasis dataset lokal, read-only.">
+  <title>FinSentiMind — Local Equity Research Terminal</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <div class="terminal-shell">
+    <aside class="rail" aria-label="Navigasi utama">
+      <a class="rail-brand" href="#overview" data-view="overview" aria-label="FinSentiMind Market Overview">
+        <span class="brand-mark" aria-hidden="true">FS</span>
+        <span class="brand-text">
+          <strong>FinSentiMind</strong>
+          <small>Equity Research Terminal</small>
+        </span>
+      </a>
+
+      <div class="rail-label">Workspace</div>
+      <nav class="rail-nav">
+        <a href="#overview" data-view="overview" class="tab active">
+          <span class="nav-index">01</span><span class="nav-text">Market Overview</span>
+        </a>
+        <a href="#monitor" data-view="monitor" class="tab">
+          <span class="nav-index">02</span><span class="nav-text">Market Monitor</span>
+        </a>
+        <a href="#explorer" data-view="explorer" class="tab">
+          <span class="nav-index">03</span><span class="nav-text">Stock Explorer</span>
+        </a>
+        <a href="#research" data-view="research" class="tab">
+          <span class="nav-index">04</span><span class="nav-text">Company Research</span>
+        </a>
+        <a href="#flow" data-view="flow" class="tab">
+          <span class="nav-index">05</span><span class="nav-text">Capital Flow</span>
+        </a>
+        <a href="#portfolio" data-view="portfolio" class="tab">
+          <span class="nav-index">06</span><span class="nav-text">Portfolio</span>
+        </a>
+        <a href="#risk" data-view="risk" class="tab">
+          <span class="nav-index">07</span><span class="nav-text">Quant Risk Lab</span>
+        </a>
+        <a href="#macro" data-view="macro" class="tab">
+          <span class="nav-index">08</span><span class="nav-text">Macro Context</span>
+        </a>
+        <a href="#watchlist" data-view="watchlist" class="tab">
+          <span class="nav-index">09</span><span class="nav-text">Watchlist <span class="count" id="watch-count">0</span></span>
+        </a>
+        <a href="#reports" data-view="reports" class="tab">
+          <span class="nav-index">10</span><span class="nav-text">Research Reports</span>
+        </a>
+        <a href="#health" data-view="health" class="tab">
+          <span class="nav-index">11</span><span class="nav-text">Data Health</span>
+        </a>
+      </nav>
+
+      <div class="rail-label rail-label-gap">Sources</div>
+      <div class="rail-source">
+        <span class="status-dot pass" id="rail-status-dot"></span>
+        <div>
+          <strong>Parquet · local</strong>
+          <span id="rail-dataset">Loading dataset</span>
+        </div>
+      </div>
+
+      <div class="rail-bottom">
+        <div class="rail-note">Read-only workstation<br>No live feed · No advice</div>
+        <div class="version-tag">Research Workstation · TASK 121</div>
+      </div>
+    </aside>
+
+    <div class="workspace">
+      <header class="command-bar">
+        <div class="crumb">
+          <span>FIN</span><i>/</i><strong id="crumb-view">MARKET OVERVIEW</strong>
+        </div>
+        <button class="palette-trigger" id="palette-trigger" type="button" aria-haspopup="dialog" aria-expanded="false">
+          <span>Search ticker or jump to…</span>
+          <kbd>Ctrl K</kbd>
+        </button>
+        <div class="topbar-meta">
+          <span class="pill pill-readonly">READ-ONLY</span>
+          <span class="pill" id="snapshot-pill">Snapshot: —</span>
+          <span class="pill pill-age" id="data-age-pill">Age: —</span>
+          <span class="pill pill-live" id="api-pill">API: —</span>
+        </div>
+      </header>
+
+      <div class="stale-banner" id="stale-banner" hidden>
+        <span class="stale-icon" aria-hidden="true">!</span>
+        <span id="stale-text">Snapshot historis. Bukan data pasar real-time.</span>
+        <a href="#health" data-view="health" class="stale-link">Buka Data Health</a>
+      </div>
+
+      <main class="content">
+        <section class="view active" id="view-overview" aria-labelledby="overview-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Market Overview // Session Snapshot</div>
+              <h2 id="overview-title">Market Overview</h2>
+              <p class="view-sub">Ringkasan sesi terakhir dari dataset riset lokal. Bukan data pasar live.</p>
+            </div>
+            <div class="view-actions">
+              <span class="asof">AS OF <b id="overview-asof">—</b></span>
+              <button class="btn btn-ghost" id="overview-refresh" type="button">Refresh</button>
+            </div>
+          </div>
+
+          <div class="stat-strip" id="overview-cards">
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+          </div>
+
+          <div class="overview-grid">
+            <article class="panel breadth-panel">
+              <div class="panel-head">
+                <h3>Market Breadth</h3>
+                <span class="panel-tag">SESSION</span>
+              </div>
+              <div class="breadth" id="breadth">
+                <div class="breadth-bar">
+                  <span class="adv" id="breadth-adv"></span>
+                  <span class="flat" id="breadth-flat"></span>
+                  <span class="dec" id="breadth-dec"></span>
+                </div>
+                <div class="breadth-legend">
+                  <span><i class="dot up"></i><b id="adv-count">0</b> naik</span>
+                  <span><i class="dot flat"></i><b id="flat-count">0</b> stagnan</span>
+                  <span><i class="dot down"></i><b id="dec-count">0</b> turun</span>
+                </div>
+              </div>
+              <div class="panel-subgrid">
+                <div><span>Universe</span><strong id="breadth-universe">—</strong></div>
+                <div><span>Sesi</span><strong id="breadth-sessions">—</strong></div>
+                <div><span>Volume</span><strong id="breadth-volume">—</strong></div>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <h3>Top Gainers</h3>
+                <span class="muted small" id="gainers-date">Sesi terakhir</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table compact">
+                  <thead><tr><th>Ticker</th><th class="num">Close</th><th class="num">1D</th><th class="num">Volume</th><th class="num">News</th></tr></thead>
+                  <tbody id="gainers-body"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head">
+                <h3>Top Losers</h3>
+                <span class="muted small" id="losers-date">Sesi terakhir</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table compact">
+                  <thead><tr><th>Ticker</th><th class="num">Close</th><th class="num">1D</th><th class="num">Volume</th><th class="num">News</th></tr></thead>
+                  <tbody id="losers-body"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="panel active-panel">
+              <div class="panel-head">
+                <h3>Most Active</h3>
+                <span class="panel-tag">BY VOLUME</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table compact">
+                  <thead><tr><th>Ticker</th><th class="num">Volume</th><th class="num">Close</th><th class="num">1D</th><th class="num">News</th></tr></thead>
+                  <tbody id="active-body"><tr><td colspan="5" class="empty">Memuat…</td></tr></tbody>
+                </table>
+              </div>
+            </article>
+
+            <article class="panel sentiment-panel">
+              <div class="panel-head">
+                <h3>Sentiment Coverage</h3>
+                <span class="warn-label" id="sentiment-coverage-label">—</span>
+              </div>
+              <p class="muted small" id="sentiment-summary">Belum ada data.</p>
+              <div class="meter"><span id="sentiment-meter"></span></div>
+              <div class="sentiment-facts">
+                <div><span>Matched rows</span><strong id="sentiment-matched">—</strong></div>
+                <div><span>Latest news</span><strong id="sentiment-latest">—</strong></div>
+                <div><span>Mean score</span><strong id="sentiment-mean">—</strong></div>
+              </div>
+              <p class="hint">Baris tanpa berita tetap NULL, tidak diisi nol. Coverage rendah adalah batasan dataset, bukan sinyal netral.</p>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" id="view-monitor" aria-labelledby="monitor-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Market Monitor // Derived From Local OHLCV</div>
+              <h2 id="monitor-title">Market Monitor</h2>
+              <p class="view-sub">Performa historis universe equal-weight yang dihitung dari data lokal. Bukan IHSG dan bukan feed real-time.</p>
+            </div>
+            <div class="view-actions">
+              <span class="asof">AS OF <b id="monitor-asof">—</b></span>
+              <button class="btn btn-ghost" id="monitor-refresh" type="button">Reload series</button>
+            </div>
+          </div>
+
+          <div class="stat-strip" id="monitor-strip">
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+          </div>
+
+          <div class="monitor-top">
+            <article class="panel chart-panel">
+              <div class="panel-head">
+                <div>
+                  <h3>Universe Equal-Weight Index</h3>
+                  <span class="muted small" id="monitor-chart-meta">Memuat series historis…</span>
+                </div>
+                <div class="range-buttons" id="monitor-ranges" role="group" aria-label="Rentang Market Monitor">
+                  <button type="button" data-range="1M">1M</button>
+                  <button type="button" data-range="3M">3M</button>
+                  <button type="button" data-range="6M" class="active">6M</button>
+                  <button type="button" data-range="1Y">1Y</button>
+                  <button type="button" data-range="ALL">All</button>
+                </div>
+              </div>
+              <div class="chart monitor-chart" id="monitor-chart">
+                <div class="empty">Memuat Market Monitor…</div>
+              </div>
+              <div class="chart-legend">
+                <span><i class="legend-line"></i>Equal-weight index (diturunkan, bukan IHSG)</span>
+                <span><i class="legend-bar"></i>Total volume universe</span>
+              </div>
+            </article>
+
+            <article class="panel monitor-context-panel">
+              <div class="panel-head">
+                <h3>Historical Context</h3>
+                <span class="panel-tag">ACTUAL</span>
+              </div>
+              <dl class="kv" id="monitor-context">
+                <dt>Status</dt><dd>Memuat…</dd>
+              </dl>
+              <p class="hint" id="monitor-note">Series dibangun dari endpoint OHLCV per ticker yang sudah ada.</p>
+            </article>
+          </div>
+
+          <div class="monitor-intel-grid">
+            <article class="panel">
+              <div class="panel-head"><h3>Market Regime</h3><span class="panel-tag" id="intel-regime-tag">METHOD</span></div>
+              <div id="intel-regime"><p class="muted small">Memuat market intelligence?</p></div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Cross-Section</h3><span class="panel-tag">LATEST</span></div>
+              <dl class="kv compact-kv" id="intel-cross"><dt>Status</dt><dd>Memuat?</dd></dl>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Volatility &amp; Volume</h3><span class="panel-tag">20 SESSIONS</span></div>
+              <dl class="kv compact-kv" id="intel-volume"><dt>Status</dt><dd>Memuat?</dd></dl>
+            </article>
+          </div>
+
+          <div class="monitor-intel-lower">
+            <article class="panel">
+              <div class="panel-head"><h3>Sector Performance</h3><span class="muted small" id="intel-sector-meta">?</span></div>
+              <div class="table-wrap">
+                <table class="data-table compact">
+                  <thead><tr><th>Sector</th><th class="num">Coverage</th><th class="num">20D Mean</th><th class="num">20D Median</th></tr></thead>
+                  <tbody id="intel-sectors-body"><tr><td colspan="4" class="empty">Memuat?</td></tr></tbody>
+                </table>
+              </div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Macro Context</h3><span class="panel-tag" id="intel-macro-status">UNAVAILABLE</span></div>
+              <div class="source-list" id="intel-macro"><div class="source-row"><span class="source-name">Memuat?</span></div></div>
+              <p class="hint" id="intel-macro-note">Macro tidak difabrikasi.</p>
+            </article>
+          </div>
+
+          <article class="panel">
+            <div class="panel-head">
+              <h3>Available Ticker Performance</h3>
+              <span class="muted small" id="monitor-perf-meta">—</span>
+            </div>
+            <div class="table-wrap monitor-table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Ticker</th>
+                    <th class="num">Close</th>
+                    <th class="num">1D</th>
+                    <th class="num">5D</th>
+                    <th class="num">Period</th>
+                    <th class="num">Avg Volume</th>
+                    <th class="num">Sessions</th>
+                    <th class="num">News</th>
+                  </tr>
+                </thead>
+                <tbody id="monitor-perf-body"><tr><td colspan="8" class="empty">Memuat performa ticker…</td></tr></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <section class="view" id="view-explorer" aria-labelledby="explorer-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Stock Explorer // Latest Local Session</div>
+              <h2 id="explorer-title">Stock Explorer</h2>
+              <p class="view-sub">Snapshot per ticker dari sesi terakhir. Klik ticker untuk membuka chart OHLCV dan data historis.</p>
+            </div>
+            <div class="view-actions">
+              <span class="asof" id="explorer-count">—</span>
+            </div>
+          </div>
+
+          <div class="toolbar">
+            <label class="field grow">
+              <span>Search ticker</span>
+              <input id="explorer-search" type="search" placeholder="Contoh: BBCA" autocomplete="off" maxlength="32">
+            </label>
+            <label class="field">
+              <span>Sort by</span>
+              <select id="explorer-sort">
+                <option value="ticker">Ticker</option>
+                <option value="close">Close</option>
+                <option value="return_1d">Return 1D</option>
+                <option value="volume">Volume</option>
+                <option value="news_count">News count</option>
+                <option value="sentiment_mean">Sentiment</option>
+                <option value="price_rows">Sessions</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>Direction</span>
+              <select id="explorer-order">
+                <option value="asc">Ascending</option>
+                <option value="desc">Descending</option>
+              </select>
+            </label>
+            <button class="btn btn-ghost" id="explorer-refresh" type="button">Refresh</button>
+          </div>
+
+          <article class="panel">
+            <div class="table-wrap explorer-table-wrap">
+              <table class="data-table explorer-table" id="explorer-table">
+                <thead>
+                  <tr>
+                    <th class="watch-col">Watch</th>
+                    <th>Ticker</th>
+                    <th>Sector</th>
+                    <th class="num">Close</th>
+                    <th class="num">1D</th>
+                    <th class="num">Volume</th>
+                    <th class="num">News</th>
+                    <th class="num">Sentiment</th>
+                    <th class="num">Sessions</th>
+                    <th class="num">Last Date</th>
+                  </tr>
+                </thead>
+                <tbody id="explorer-body"><tr><td colspan="10" class="empty">Memuat…</td></tr></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <section class="view" id="view-watchlist" aria-labelledby="watchlist-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Watchlist // Client-Side Persistence</div>
+              <h2 id="watchlist-title">Watchlist</h2>
+              <p class="view-sub">Disimpan di localStorage browser. Backend tetap read-only dan tidak menerima data watchlist.</p>
+            </div>
+            <div class="view-actions">
+              <span class="asof" id="watchlist-summary">—</span>
+              <button class="btn btn-ghost danger" id="watchlist-clear" type="button">Clear all</button>
+            </div>
+          </div>
+
+          <div class="stat-strip" id="watchlist-stats">
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+            <div class="strip-cell skeleton"></div>
+          </div>
+
+          <article class="panel">
+            <div class="table-wrap">
+              <table class="data-table" id="watchlist-table">
+                <thead>
+                  <tr>
+                    <th class="watch-col">Watch</th>
+                    <th>Ticker</th>
+                    <th class="num">Close</th>
+                    <th class="num">1D</th>
+                    <th class="num">Volume</th>
+                    <th class="num">News</th>
+                    <th class="num">Sentiment</th>
+                    <th class="num">Last Date</th>
+                  </tr>
+                </thead>
+                <tbody id="watchlist-body"><tr><td colspan="8" class="empty">Watchlist kosong.</td></tr></tbody>
+              </table>
+            </div>
+          </article>
+        </section>
+
+        <section class="view" id="view-research" aria-labelledby="research-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Company Research // Fundamentals & Valuation</div>
+              <h2 id="research-title">Company Research</h2>
+              <p class="view-sub">Metrik dan valuasi hanya muncul dari data fundamental manual yang terverifikasi. DCF membutuhkan asumsi eksplisit.</p>
+            </div>
+            <div class="view-actions">
+              <label class="field"><span>Ticker</span><input id="research-ticker" type="text" value="BBCA" maxlength="12" autocomplete="off"></label>
+              <button class="btn btn-ghost" id="research-load" type="button">Load research</button>
+            </div>
+          </div>
+          <div class="stat-strip" id="research-strip"></div>
+          <div class="monitor-intel-grid">
+            <article class="panel">
+              <div class="panel-head"><h3>Fundamental Metrics</h3><span class="panel-tag" id="research-status">UNAVAILABLE</span></div>
+              <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Metric</th><th class="num">Value</th><th>Status</th><th>Formula</th></tr></thead><tbody id="research-metrics"><tr><td colspan="4" class="empty">Belum dimuat.</td></tr></tbody></table></div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Valuation Scenarios</h3><span class="panel-tag">DCF</span></div>
+              <div id="research-valuation" class="report-block">Belum ada asumsi DCF.</div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Availability & Assumptions</h3><span class="panel-tag">AUDIT</span></div>
+              <div id="research-notes" class="report-block">Tidak ada data fundamental terpasang.</div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Research Notes</h3><span class="panel-tag" id="research-notes-status">UNAVAILABLE</span></div>
+              <div id="research-workspace" class="report-block">Belum ada catatan riset.</div>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" id="view-flow" aria-labelledby="flow-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Capital Flow // Market & Stock Level</div>
+              <h2 id="flow-title">Capital Flow</h2>
+              <p class="view-sub">Net flow adalah agregasi analitis, bukan bukti identitas investor. Broker code bukan beneficial owner.</p>
+            </div>
+            <div class="view-actions">
+              <label class="field"><span>Ticker</span><input id="flow-ticker" type="text" value="BBCA" maxlength="12" autocomplete="off"></label>
+              <button class="btn btn-ghost" id="flow-load" type="button">Load flow</button>
+            </div>
+          </div>
+          <div class="stat-strip" id="flow-strip"></div>
+          <div class="monitor-intel-grid">
+            <article class="panel">
+              <div class="panel-head"><h3>Market Flow</h3><span class="panel-tag" id="flow-market-status">UNAVAILABLE</span></div>
+              <div id="flow-market" class="report-block">Belum dimuat.</div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Stock Flow</h3><span class="panel-tag" id="flow-stock-status">UNAVAILABLE</span></div>
+              <div id="flow-stock" class="report-block">Belum dimuat.</div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Interpretation Boundary</h3><span class="panel-tag">POLICY</span></div>
+              <div id="flow-note" class="report-block">Data flow belum terpasang. Tidak ada nilai palsu yang dibuat.</div>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" id="view-portfolio" aria-labelledby="portfolio-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Portfolio // Personal & Model Ledgers</div>
+              <h2 id="portfolio-title">Portfolio</h2>
+              <p class="view-sub">Ledger manual, cost basis FIFO, TWR dan XIRR. Tidak ada broker connection atau order routing.</p>
+            </div>
+            <div class="view-actions">
+              <label class="field"><span>Portfolio</span><select id="portfolio-select"><option value="">Belum ada portfolio</option></select></label>
+              <button class="btn btn-ghost" id="portfolio-load" type="button">Load portfolio</button>
+            </div>
+          </div>
+          <div class="stat-strip" id="portfolio-strip"></div>
+          <div class="monitor-intel-grid">
+            <article class="panel">
+              <div class="panel-head"><h3>Holdings</h3><span class="panel-tag" id="portfolio-status">UNAVAILABLE</span></div>
+              <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Ticker</th><th class="num">Qty</th><th class="num">Avg cost</th><th class="num">Market value</th><th class="num">Unrealized</th></tr></thead><tbody id="portfolio-holdings"><tr><td colspan="5" class="empty">Belum dimuat.</td></tr></tbody></table></div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Performance</h3><span class="panel-tag">TWR / XIRR</span></div>
+              <div id="portfolio-performance" class="report-block">Belum dimuat.</div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Ledger Policy</h3><span class="panel-tag">FIFO</span></div>
+              <div id="portfolio-note" class="report-block">Fees masuk cost basis pembelian; fees/taxes penjualan mengurangi proceeds.</div>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" id="view-risk" aria-labelledby="risk-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Quant Risk Lab // Reproducible Analytics</div>
+              <h2 id="risk-title">Quant Risk Lab</h2>
+              <p class="view-sub">Historical sample mean/covariance. Monte Carlo adalah simulasi, bukan prediksi.</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-ghost" id="risk-load" type="button">Run risk lab</button>
+            </div>
+          </div>
+          <div class="stat-strip" id="risk-strip"></div>
+          <div class="monitor-intel-grid">
+            <article class="panel">
+              <div class="panel-head"><h3>Optimizer Weights</h3><span class="panel-tag" id="risk-status">IDLE</span></div>
+              <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Portfolio</th><th>Ticker</th><th class="num">Weight</th></tr></thead><tbody id="risk-weights"><tr><td colspan="3" class="empty">Belum dijalankan.</td></tr></tbody></table></div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Equal-Weight Risk</h3><span class="panel-tag">METRICS</span></div>
+              <div id="risk-metrics" class="report-block">Belum dijalankan.</div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Monte Carlo</h3><span class="panel-tag">SIMULATION</span></div>
+              <div id="risk-montecarlo" class="report-block">Belum dijalankan.</div>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" id="view-macro" aria-labelledby="macro-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Macro Context // Cross-Asset</div>
+              <h2 id="macro-title">Macro Context</h2>
+              <p class="view-sub">Korelasi bukan kausalitas. Nilai tetap dalam unit dan mata uang aslinya.</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-ghost" id="macro-load" type="button">Load macro</button>
+            </div>
+          </div>
+          <div class="stat-strip" id="macro-strip"></div>
+          <div class="monitor-intel-grid">
+            <article class="panel">
+              <div class="panel-head"><h3>Indicators</h3><span class="panel-tag" id="macro-status">UNAVAILABLE</span></div>
+              <div class="table-wrap"><table class="data-table compact"><thead><tr><th>Code</th><th>Label</th><th class="num">Value</th><th class="num">5D</th><th>Status</th></tr></thead><tbody id="macro-indicators"><tr><td colspan="5" class="empty">Belum dimuat.</td></tr></tbody></table></div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Correlation</h3><span class="panel-tag">CONTEXT</span></div>
+              <div id="macro-correlation" class="report-block">Belum dimuat.</div>
+            </article>
+            <article class="panel">
+              <div class="panel-head"><h3>Provider Boundary</h3><span class="panel-tag">LICENSING</span></div>
+              <div id="macro-note" class="report-block">Macro provider otomatis dinonaktifkan secara default.</div>
+            </article>
+          </div>
+        </section>
+
+        <section class="view" id="view-reports" aria-labelledby="reports-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Research Reports // Model Evidence</div>
+              <h2 id="reports-title">Research Reports</h2>
+              <p class="view-sub">Laporan riset ML berstatus NOT_VALIDATED dan tidak boleh dipakai sebagai sinyal trading.</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-ghost" id="reports-load" type="button">Load report</button>
+            </div>
+          </div>
+          <div class="stat-strip" id="reports-strip"></div>
+          <article class="panel">
+            <div class="panel-head"><h3>Latest Research Payload</h3><span class="panel-tag" id="reports-status">NOT_VALIDATED</span></div>
+            <div id="reports-content" class="report-block">Belum dimuat.</div>
+          </article>
+        </section>
+
+        <section class="view" id="view-health" aria-labelledby="health-title">
+          <div class="view-head">
+            <div>
+              <div class="eyebrow">Data Health // TASK 106 Validator</div>
+              <h2 id="health-title">Data Health</h2>
+              <p class="view-sub">Status struktural dataset lokal. Valid ≠ kualitas sinyal, dan freshness dihitung terhadap tanggal hari ini.</p>
+            </div>
+            <div class="view-actions">
+              <button class="btn btn-ghost" id="health-refresh" type="button">Run validator</button>
+            </div>
+          </div>
+
+          <div id="health-status" class="health-banner skeleton"></div>
+          <div class="stat-strip" id="health-cards"></div>
+          <div class="panel" id="health-readiness-panel" style="margin-bottom:18px;">
+            <div class="panel-head">
+              <h3>Data Readiness</h3>
+              <span class="panel-tag">TASK 123 · SOURCE COVERAGE</span>
+            </div>
+            <div class="health-chips" id="health-readiness-chips" style="margin-bottom:12px;"></div>
+            <dl class="kv" id="health-readiness-dataset"></dl>
+          </div>
+
+          <div class="health-grid">
+            <article class="panel health-checks-panel">
+              <div class="panel-head">
+                <h3>Validation Checks</h3>
+                <div class="filter-chips" id="health-filters" role="group" aria-label="Filter severity">
+                  <button type="button" class="chip active" data-severity="ALL">ALL</button>
+                  <button type="button" class="chip" data-severity="PASS">PASS</button>
+                  <button type="button" class="chip" data-severity="WARN">WARN</button>
+                  <button type="button" class="chip" data-severity="INFO">INFO</button>
+                  <button type="button" class="chip" data-severity="FAIL">FAIL</button>
+                </div>
+              </div>
+              <div class="table-wrap health-table-wrap">
+                <table class="data-table" id="health-checks-table">
+                  <thead><tr><th>Check</th><th>Severity</th><th>Message</th></tr></thead>
+                  <tbody id="health-checks"><tr><td colspan="3" class="empty">Memuat…</td></tr></tbody>
+                </table>
+              </div>
+            </article>
+
+            <div class="health-side">
+              <article class="panel">
+                <div class="panel-head"><h3>Dataset</h3><span class="muted small" id="health-generated"></span></div>
+                <dl class="kv" id="health-dataset"></dl>
+              </article>
+              <article class="panel">
+                <div class="panel-head"><h3>Source Files</h3><span class="panel-tag">PARQUET</span></div>
+                <div class="source-list" id="health-sources">
+                  <div class="source-row"><span class="source-name">Memuat…</span></div>
+                </div>
+              </article>
+            </div>
+          </div>
+        </section>
+      </main>
+
+      <footer class="footer">
+        <span>FinSentiMind Research Workstation — local snapshot, read-only.</span>
+        <span>Bukan rekomendasi investasi. Tidak ada prediksi, data live, atau fundamental yang difabrikasi.</span>
+      </footer>
+    </div>
+  </div>
+
+  <aside class="drawer" id="detail-drawer" aria-hidden="true" aria-labelledby="detail-title">
+    <div class="drawer-overlay" data-close-detail></div>
+    <div class="drawer-panel" role="dialog" aria-modal="true">
+      <header class="drawer-head">
+        <div class="security-id">
+          <span class="eyebrow" id="detail-date">—</span>
+          <div class="security-title-row">
+            <h2 id="detail-title">—</h2>
+            <span class="security-company" id="detail-company"></span>
+            <span class="security-tag">IDX · LOCAL SNAPSHOT</span>
+          </div>
+        </div>
+        <div class="drawer-actions">
+          <button class="btn btn-watch" id="detail-watch" type="button">Watch</button>
+          <button class="icon-btn" data-close-detail type="button" aria-label="Tutup detail">×</button>
+        </div>
+      </header>
+
+      <div class="drawer-body">
+        <div class="security-summary">
+          <div class="quote-block">
+            <span>LAST CLOSE</span>
+            <strong id="detail-close">—</strong>
+            <em id="detail-return">—</em>
+          </div>
+          <div class="quote-cells">
+            <div><span>Volume</span><strong id="detail-volume">—</strong></div>
+            <div><span>News</span><strong id="detail-news">—</strong></div>
+            <div><span>Data</span><strong>LOCAL</strong></div>
+          </div>
+        </div>
+
+        <div class="security-grid">
+          <div class="security-main">
+            <div class="stat-strip detail-stat-strip" id="detail-stats"></div>
+
+            <article class="panel chart-panel">
+              <div class="panel-head">
+                <div>
+                  <h3>Historical OHLCV</h3>
+                  <span class="muted small" id="chart-meta">—</span>
+                </div>
+                <div class="range-buttons" id="chart-ranges" role="group" aria-label="Rentang chart saham">
+                  <button type="button" data-range="1M">1M</button>
+                  <button type="button" data-range="3M">3M</button>
+                  <button type="button" data-range="6M" class="active">6M</button>
+                  <button type="button" data-range="1Y">1Y</button>
+                  <button type="button" data-range="ALL">All</button>
+                </div>
+              </div>
+              <div class="chart" id="price-chart">
+                <div class="empty">Memuat chart…</div>
+              </div>
+              <div class="chart-legend">
+                <span><i class="dot up"></i>Close naik</span>
+                <span><i class="dot down"></i>Close turun</span>
+                <span>Volume di panel bawah</span>
+              </div>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head"><h3>Recent Sessions</h3><span class="muted small">5 sesi terakhir</span></div>
+              <div class="table-wrap">
+                <table class="data-table compact">
+                  <thead><tr><th>Date</th><th class="num">Open</th><th class="num">High</th><th class="num">Low</th><th class="num">Close</th><th class="num">Volume</th><th class="num">1D</th></tr></thead>
+                  <tbody id="detail-recent"><tr><td colspan="7" class="empty">Memuat…</td></tr></tbody>
+                </table>
+              </div>
+            </article>
+          </div>
+
+          <aside class="security-side">
+            <article class="panel">
+              <div class="panel-head"><h3>Data Quality</h3><span class="panel-tag">LOCAL</span></div>
+              <dl class="kv compact-kv" id="detail-quality">
+                <dt>Status</dt><dd>Memuat…</dd>
+              </dl>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head"><h3>Quant Features</h3><span class="muted small" id="feature-version">?</span></div>
+              <dl class="kv compact-kv" id="detail-features"><dt>Status</dt><dd>Memuat?</dd></dl>
+              <p class="hint" id="feature-note">Warm-up tetap NULL; tidak ada data masa depan.</p>
+            </article>
+
+            <article class="panel">
+              <div class="panel-head"><h3>Sentiment History</h3><span class="muted small" id="sentiment-days">—</span></div>
+              <div class="table-wrap">
+                <table class="data-table compact sentiment-table">
+                  <thead><tr><th>Date</th><th class="num">News</th><th class="num">Mean</th><th class="num">Pos</th><th class="num">Neg</th></tr></thead>
+                  <tbody id="detail-sentiment"><tr><td colspan="5" class="empty">Tidak ada berita tertaut.</td></tr></tbody>
+                </table>
+              </div>
+              <p class="hint" id="sentiment-note">Baris tanpa berita tidak diisi sentimen nol.</p>
+            </article>
+
+            <p class="hint" id="detail-note"></p>
+          </aside>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <div class="palette" id="command-palette" aria-hidden="true">
+    <div class="palette-backdrop" data-close-palette></div>
+    <div class="palette-panel" role="dialog" aria-modal="true" aria-label="Command palette">
+      <div class="palette-search">
+        <span class="palette-prompt" aria-hidden="true">&gt;</span>
+        <input id="palette-input" type="text" placeholder="Cari ticker atau navigasi terminal…" autocomplete="off" spellcheck="false">
+        <kbd>ESC</kbd>
+      </div>
+      <div class="palette-results" id="palette-results" role="listbox" aria-label="Hasil pencarian"></div>
+      <div class="palette-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> navigasi</span>
+        <span><kbd>↵</kbd> pilih</span>
+        <span><kbd>ESC</kbd> tutup</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <noscript><p class="noscript">Terminal ini membutuhkan JavaScript untuk menampilkan data.</p></noscript>
+  <script src="/app.js" defer></script>
+</body>
+</html>
