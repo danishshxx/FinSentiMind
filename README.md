@@ -24,6 +24,8 @@ There is no broker integration, order routing, custody, or automated trading.
 
 ## Quick start
 
+### 1. Backend (API)
+
 ```powershell
 python -m venv venv
 .\venv\Scripts\Activate.ps1
@@ -31,9 +33,29 @@ pip install -r requirements.txt
 python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000`. The API docs are at `/docs`.
+The API docs are at `http://127.0.0.1:8000/docs`.
 
-The server binds to localhost by default. Do not expose it publicly without
+### 2. Frontend (Next.js)
+
+Requires Node.js 20.9 or newer. In a second terminal:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Open `http://127.0.0.1:3000`. The frontend proxies `/api/*` to the backend at
+`http://127.0.0.1:8000`. If the backend runs elsewhere, set the origin first:
+
+```powershell
+$env:FINSENTIMIND_API_ORIGIN = "http://127.0.0.1:9000"
+npm run dev
+```
+
+For a production build, run `npm run build`, then `npm run start`.
+
+The servers bind to localhost by default. Do not expose them publicly without
 authentication, TLS, rate limiting, and a security review.
 
 ## Main capabilities
@@ -69,7 +91,9 @@ authentication, TLS, rate limiting, and a security review.
 
 ```powershell
 python -m pytest -q
-node --check frontend/app.js
+cd frontend
+npm run check
+npm run build
 ```
 
 Current baseline: **648 passed**, 5 pre-existing Pydantic warnings.
