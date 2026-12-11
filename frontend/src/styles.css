@@ -1,3 +1,5 @@
+@import url("https://fonts.googleapis.com/css2?family=DM+Mono:wght@400;500&family=Montserrat:wght@400;500;600;700&display=swap");
+
 :root {
   font-family: "Inter", "Segoe UI", sans-serif;
   color: #e7edf4;
@@ -548,11 +550,11 @@ h2 {
 }
 .editorial-copy {
   max-width: 480px;
-  margin: 22px 20px;
+  margin: 18px 20px 20px;
   color: var(--text);
-  font-family: Georgia, serif;
-  font-size: 16px;
-  line-height: 1.55;
+  font-family: "Montserrat", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.65;
 }
 .evidence-list {
   display: grid;
@@ -1142,4 +1144,325 @@ footer {
     display: block;
     margin-top: 5px;
   }
+}
+
+/* Approved FinSentiMind visual direction: quiet dark chrome over a circular cloudy field. */
+:root,
+:root[data-mode="editorial"] {
+  color: #e7edf0;
+  background: #000;
+  --bg: #000;
+  --surface: #121c24;
+  --surface-raised: #17232c;
+  --surface-soft: #0d141a;
+  --line: rgba(226, 236, 236, 0.13);
+  --line-strong: rgba(226, 236, 236, 0.22);
+  --text: #e7edf0;
+  --muted: #a9b8ba;
+  --quiet: #71808a;
+  --accent: #d58a62;
+  --accent-strong: #e6a47e;
+  --positive: #66b79b;
+  --negative: #dd7d7d;
+  --warning: #d6a16d;
+  --info: #8eaee8;
+  --shadow: none;
+  --radius-card: 8px;
+  --radius-control: 6px;
+}
+
+html,
+body {
+  background: #000;
+}
+
+body {
+  position: relative;
+  color: var(--text);
+  font-family: "Montserrat", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overflow-x: hidden;
+}
+
+body::before {
+  position: fixed;
+  z-index: 0;
+  right: -8%;
+  bottom: -10%;
+  left: -8%;
+  height: 40vh;
+  background:
+    radial-gradient(
+      ellipse 34% 78% at 7% 72%,
+      rgba(255, 255, 255, 0.72) 0 20%,
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 39% 74% at 30% 51%,
+      rgba(255, 255, 255, 0.56) 0 22%,
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 37% 78% at 56% 62%,
+      rgba(255, 255, 255, 0.48) 0 23%,
+      transparent 72%
+    ),
+    radial-gradient(
+      ellipse 35% 72% at 82% 49%,
+      rgba(255, 255, 255, 0.38) 0 20%,
+      transparent 70%
+    ),
+    radial-gradient(
+      ellipse 28% 62% at 105% 70%,
+      rgba(255, 255, 255, 0.28) 0 18%,
+      transparent 68%
+    ),
+    linear-gradient(
+      to bottom,
+      rgba(255, 255, 255, 0.52) 0%,
+      rgba(255, 255, 255, 0.22) 42%,
+      rgba(0, 0, 0, 0.84) 84%,
+      #000 100%
+    );
+  border-radius: 50% 50% 0 0 / 22% 22% 0 0;
+  content: "";
+  filter: blur(28px);
+  opacity: 0.92;
+  pointer-events: none;
+}
+
+.app-shell {
+  position: relative;
+  z-index: 1;
+  background: transparent;
+}
+
+.sidebar {
+  border-right: 0;
+  background: rgba(0, 0, 0, 0.56);
+  backdrop-filter: blur(12px);
+}
+
+.brand {
+  padding: 0 8px 30px;
+}
+
+.brand-logo {
+  display: block;
+  width: min(100%, 184px);
+  height: auto;
+}
+
+.sidebar-label {
+  color: #a9b8ba;
+}
+
+.sidebar nav button {
+  border: 0;
+  color: #a9b8ba;
+}
+
+.sidebar nav button:hover,
+.sidebar nav button.active {
+  border-color: transparent;
+  color: #f0f5f3;
+  background: #111c24;
+}
+
+.sidebar nav button.active svg {
+  color: var(--accent);
+}
+
+.sidebar-bottom {
+  border-top-color: var(--line);
+}
+
+.sidebar-bottom p {
+  color: #a9b8ba;
+  font-weight: 600;
+}
+
+.topbar {
+  border-bottom: 0;
+  background: rgba(0, 0, 0, 0.5);
+  backdrop-filter: blur(12px);
+}
+
+.command-trigger,
+.mode-toggle,
+.icon-button,
+.button,
+.palette-input,
+.palette button,
+.palette a,
+.detail-drawer,
+.error-banner,
+.health-banner,
+.panel,
+.readonly-badge {
+  border: 0;
+  box-shadow: none;
+}
+
+.command-trigger,
+.mode-toggle,
+.icon-button {
+  background: #121c24;
+}
+
+.command-trigger:hover,
+.mode-toggle:hover,
+.icon-button:hover,
+.button:hover,
+.palette button:hover,
+.palette a:hover {
+  border-color: transparent;
+  background: #17232c;
+}
+
+kbd {
+  border: 0;
+  background: #0d141a;
+}
+
+.snapshot-bar {
+  border-bottom: 0;
+  color: #a9b8ba;
+}
+
+.content {
+  position: relative;
+}
+
+.button.ghost,
+.button.primary {
+  border: 0;
+  background: #121c24;
+  color: var(--text);
+}
+
+.button.primary {
+  background: var(--accent);
+  color: #16100c;
+}
+
+.snapshot-strip,
+.metric,
+.table-panel,
+.panel,
+.panel-foot,
+.definition-list > div,
+.health-meta {
+  border-color: var(--line);
+}
+
+.panel,
+.error-banner,
+.health-banner,
+.detail-drawer,
+.palette {
+  background: #121c24;
+}
+
+.panel {
+  border: 0;
+}
+
+.metric {
+  border-top: 0;
+  border-bottom: 0;
+}
+
+table th,
+table td {
+  border-color: var(--line);
+}
+
+tbody tr:hover {
+  background: #17232c;
+}
+
+footer {
+  border-top: 0;
+  color: #71808a;
+}
+
+@media (max-width: 760px) {
+  .sidebar {
+    background: rgba(0, 0, 0, 0.92);
+  }
+}
+
+/* Editorial mode: calm reading hierarchy without introducing a second visual language. */
+:root[data-mode="editorial"] body::before {
+  height: 30vh;
+  opacity: 0.48;
+  filter: blur(34px);
+}
+
+.app-shell.editorial .section-header {
+  align-items: center;
+}
+.app-shell.editorial .section-header h1 {
+  max-width: 820px;
+  font-size: clamp(24px, 2.9vw, 36px);
+  line-height: 1.12;
+  letter-spacing: -0.035em;
+}
+.app-shell.editorial .feature-grid,
+.app-shell.editorial .table-grid {
+  gap: 16px;
+}
+.app-shell.editorial .panel-heading {
+  padding-top: 18px;
+}
+.app-shell.editorial .editorial-copy {
+  max-width: none;
+  margin: 18px 20px 20px;
+  color: var(--text);
+  font-family: "Montserrat", system-ui, sans-serif;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.app-shell.editorial .evidence-list {
+  gap: 10px;
+  padding-top: 14px;
+}
+.app-shell.editorial .evidence-list > div {
+  min-height: 24px;
+  font-size: 11px;
+}
+.evidence-feature > .editorial-copy {
+  margin: 18px 20px 20px !important;
+  font-family: "Montserrat", system-ui, sans-serif !important;
+  font-size: 13px !important;
+  line-height: 1.65 !important;
+}
+
+/* Evidence rows: align status labels and supporting facts as one readable block. */
+.evidence-feature > .evidence-list {
+  margin: 0 20px !important;
+  padding-top: 8px;
+}
+.evidence-list > div {
+  display: grid;
+  grid-template-columns: 104px minmax(0, 1fr);
+  gap: 12px;
+  align-items: center;
+  min-height: 32px;
+  padding: 7px 0;
+  border-top: 1px solid rgba(226, 236, 236, 0.1);
+}
+.evidence-list > div:first-child {
+  border-top: 0;
+}
+.evidence-list > div > span:last-child {
+  min-width: 0;
+  color: var(--muted);
+  line-height: 1.45;
+}
+.evidence-list .status-mark {
+  min-width: 104px;
 }

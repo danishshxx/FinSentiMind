@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="600" height="170" viewBox="0 0 600 170" role="img" aria-labelledby="logo-title logo-desc">
+  <title id="logo-title">FinSentiMind Equity Research</title>
+  <desc id="logo-desc">A faceted triangular mark followed by the FinSentiMind wordmark and Equity Research subtitle.</desc>
+  <g transform="translate(16 16)">
+    <path d="M58 4 102 82 59 72 27 82Z" fill="#38b9b0" />
+    <path d="M58 4 75 66 59 72 27 82Z" fill="#20a9a9" />
+    <path d="m58 4 44 78-43-10 16-6Z" fill="#d6a34d" />
+    <path d="m27 82 32-10 43 10-42 35Z" fill="#3e85b7" />
+    <path d="m27 82 32-10-42 35Z" fill="#1e9d99" />
+    <path d="m59 72 43 10-42 35-1-35Z" fill="#d0a052" opacity=".9" />
+  </g>
+  <g fill="#f2f5f4" font-family="Poppins, Montserrat, Arial, sans-serif">
+    <text x="146" y="77" font-size="45" font-weight="600" letter-spacing="-1.7">FinSentiMind</text>
+    <text x="149" y="108" fill="#9daeb3" font-size="15" font-weight="500" letter-spacing="4.2">EQUITY RESEARCH</text>
+  </g>
+</svg>
