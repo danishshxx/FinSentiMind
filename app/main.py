@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from starlette.middleware.gzip import GZipMiddleware
@@ -69,8 +69,18 @@ def create_app(
 
     frontend = Path(frontend_dir or DEFAULT_FRONTEND_DIR)
     index = frontend / "index.html"
+    legacy_public = frontend / "public"
+    legacy_index = legacy_public / "legacy-terminal.html"
     if index.exists():
         app.mount("/", StaticFiles(directory=str(frontend), html=True), name="terminal")
+    elif legacy_index.exists():
+        # The Next.js migration keeps the archived terminal under frontend/public.
+        # Serve it at "/" so the FastAPI app remains usable without Node.
+        @app.get("/", include_in_schema=False)
+        def root() -> FileResponse:
+            return FileResponse(legacy_index)
+
+        app.mount("/", StaticFiles(directory=str(legacy_public), html=True), name="terminal")
     else:
         logger.warning("Frontend directory not found: %s", frontend)
 

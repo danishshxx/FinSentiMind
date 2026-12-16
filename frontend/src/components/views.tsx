@@ -1,8 +1,9 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import { ArrowUpRight, BookOpen, ExternalLink, Search } from "lucide-react";
 import {
+  api,
   formatCompact,
   formatDate,
   formatPercent,
@@ -13,6 +14,7 @@ import {
   Monitor as MonitorData,
   Overview,
   Stock,
+  StockPage,
   stockClose,
   stockReturn,
   stockTicker,
@@ -252,29 +254,69 @@ export function MonitorView({ monitor }: { monitor: MonitorData | null }) {
   );
 }
 
+const EXPLORER_PAGE_SIZE = 200;
+
 export function ExplorerView({
-  stocks,
   onSelect,
 }: {
-  stocks: Stock[];
   onSelect: (ticker: string) => void;
 }) {
   const [query, setQuery] = useState("");
-  const filtered = useMemo(
-    () =>
-      stocks
-        .filter((stock) =>
-          stockTicker(stock).includes(query.trim().toUpperCase()),
-        )
-        .slice(0, 100),
-    [query, stocks],
-  );
+  const [page, setPage] = useState(0);
+  const [items, setItems] = useState<Stock[]>([]);
+  const [total, setTotal] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    const timer = setTimeout(() => {
+      const params = new URLSearchParams({
+        sort: "ticker",
+        order: "asc",
+        limit: String(EXPLORER_PAGE_SIZE),
+        offset: String(page * EXPLORER_PAGE_SIZE),
+      });
+      const needle = query.trim().toUpperCase();
+      if (needle) params.set("search", needle);
+      api<StockPage>(`/stocks?${params.toString()}`)
+        .then((payload) => {
+          if (!active) return;
+          setItems(payload.items ?? payload.stocks ?? []);
+          setTotal(payload.total ?? payload.count ?? 0);
+          setError(null);
+        })
+        .catch((caught) => {
+          if (!active) return;
+          setItems([]);
+          setTotal(0);
+          setError(
+            caught instanceof Error ? caught.message : "Unable to load tickers",
+          );
+        })
+        .finally(() => {
+          if (active) setLoading(false);
+        });
+    }, 250);
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
+  }, [query, page]);
+
+  const pageCount = Math.max(1, Math.ceil(total / EXPLORER_PAGE_SIZE));
+  const changeQuery = (value: string) => {
+    setQuery(value);
+    setPage(0);
+  };
+
   return (
     <div className="view-stack">
       <SectionHeader
         eyebrow="Stock explorer · latest local session"
         title="Find a ticker without losing the snapshot date"
-        description="Search the available universe, then open the historical detail drawer for one security."
+        description="Search the available universe, then open the historical detail drawer for one security. Results are paged 200 rows at a time."
       />
       <div className="toolbar">
         <label className="search-field">
@@ -282,13 +324,34 @@ export function ExplorerView({
           <span className="sr-only">Search ticker</span>
           <input
             value={query}
-            onChange={(event) => setQuery(event.target.value)}
+            onChange={(event) => changeQuery(event.target.value)}
             placeholder="Search ticker"
           />
         </label>
         <span className="toolbar-count">
-          {filtered.length} shown · {stocks.length} available
+          {items.length} shown · {total} matching
         </span>
+        <div className="pager">
+          <button
+            className="button ghost"
+            type="button"
+            disabled={page === 0 || loading}
+            onClick={() => setPage((current) => Math.max(0, current - 1))}
+          >
+            Previous
+          </button>
+          <span className="pager-status">
+            Page {page + 1} / {pageCount}
+          </span>
+          <button
+            className="button ghost"
+            type="button"
+            disabled={page + 1 >= pageCount || loading}
+            onClick={() => setPage((current) => current + 1)}
+          >
+            Next
+          </button>
+        </div>
       </div>
       <section className="panel table-panel">
         <div className="table-scroll">
@@ -305,37 +368,48 @@ export function ExplorerView({
               </tr>
             </thead>
             <tbody>
-              {filtered.map((stock) => {
-                const change = stockReturn(stock);
-                return (
-                  <tr
-                    key={stockTicker(stock)}
-                    onClick={() => onSelect(stockTicker(stock))}
-                    tabIndex={0}
-                    onKeyDown={(event) =>
-                      event.key === "Enter" && onSelect(stockTicker(stock))
-                    }
-                  >
-                    <td>
-                      <button className="ticker-button" type="button">
-                        {stockTicker(stock)}
-                      </button>
-                    </td>
-                    <td>{stock.sector ?? "—"}</td>
-                    <td className="numeric">
-                      {formatPrice(stockClose(stock))}
-                    </td>
-                    <td
-                      className={`numeric ${change && change > 0 ? "positive" : change && change < 0 ? "negative" : "muted"}`}
+              {error && (
+                <tr>
+                  <td colSpan={7}>{error}</td>
+                </tr>
+              )}
+              {!error && loading && items.length === 0 && (
+                <tr>
+                  <td colSpan={7}>Loading tickers…</td>
+                </tr>
+              )}
+              {!error &&
+                items.map((stock) => {
+                  const change = stockReturn(stock);
+                  return (
+                    <tr
+                      key={stockTicker(stock)}
+                      onClick={() => onSelect(stockTicker(stock))}
+                      tabIndex={0}
+                      onKeyDown={(event) =>
+                        event.key === "Enter" && onSelect(stockTicker(stock))
+                      }
                     >
-                      {formatPercent(change)}
-                    </td>
-                    <td className="numeric">{formatCompact(stock.volume)}</td>
-                    <td className="numeric">{stock.news_count ?? "—"}</td>
-                    <td className="numeric">{formatDate(stock.last_date)}</td>
-                  </tr>
-                );
-              })}
+                      <td>
+                        <button className="ticker-button" type="button">
+                          {stockTicker(stock)}
+                        </button>
+                      </td>
+                      <td>{stock.sector ?? "—"}</td>
+                      <td className="numeric">
+                        {formatPrice(stockClose(stock))}
+                      </td>
+                      <td
+                        className={`numeric ${change && change > 0 ? "positive" : change && change < 0 ? "negative" : "muted"}`}
+                      >
+                        {formatPercent(change)}
+                      </td>
+                      <td className="numeric">{formatCompact(stock.volume)}</td>
+                      <td className="numeric">{stock.news_count ?? "—"}</td>
+                      <td className="numeric">{formatDate(stock.last_date)}</td>
+                    </tr>
+                  );
+                })}
             </tbody>
           </table>
         </div>

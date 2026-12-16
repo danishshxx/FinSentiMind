@@ -59,6 +59,16 @@ export type Health = {
   [key: string]: unknown;
 };
 
+export type StockPage = {
+  items?: Stock[];
+  stocks?: Stock[];
+  count?: number;
+  total?: number;
+  returned?: number;
+  offset?: number;
+  limit?: number | null;
+};
+
 export type Monitor = {
   series?: Array<{
     date?: string;

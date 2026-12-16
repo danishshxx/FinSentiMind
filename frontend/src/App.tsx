@@ -7,7 +7,6 @@ import {
   Meta,
   Monitor as MonitorData,
   Overview,
-  Stock,
 } from "./api";
 import { AppShell } from "./components/AppShell";
 import { nav, readMode, type Mode, type View } from "./components/shared";
@@ -28,7 +27,6 @@ function App() {
   });
   const [meta, setMeta] = useState<Meta | null>(null);
   const [overview, setOverview] = useState<Overview | null>(null);
-  const [stocks, setStocks] = useState<Stock[]>([]);
   const [monitor, setMonitor] = useState<MonitorData | null>(null);
   const [health, setHealth] = useState<Health | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -41,20 +39,12 @@ function App() {
     setLoading(true);
     setError(null);
     try {
-      const [metaPayload, overviewPayload, stocksPayload] = await Promise.all([
+      const [metaPayload, overviewPayload] = await Promise.all([
         api<Meta>("/meta"),
         api<Overview>("/market/overview"),
-        api<{ items?: Stock[]; stocks?: Stock[] } | Stock[]>(
-          "/stocks?sort=ticker&order=asc",
-        ),
       ]);
       setMeta(metaPayload);
       setOverview(overviewPayload);
-      setStocks(
-        Array.isArray(stocksPayload)
-          ? stocksPayload
-          : (stocksPayload.items ?? stocksPayload.stocks ?? []),
-      );
     } catch (caught) {
       setError(
         caught instanceof Error
@@ -120,7 +110,7 @@ function App() {
     ) : view === "monitor" ? (
       <MonitorView monitor={monitor} />
     ) : view === "explorer" ? (
-      <ExplorerView stocks={stocks} onSelect={setDrawerTicker} />
+      <ExplorerView onSelect={setDrawerTicker} />
     ) : view === "health" ? (
       <HealthView health={health} />
     ) : (
