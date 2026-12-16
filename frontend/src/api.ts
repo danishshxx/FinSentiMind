@@ -69,6 +69,40 @@ export type StockPage = {
   limit?: number | null;
 };
 
+export type StockSeriesRow = {
+  trading_date?: string;
+  close?: number | null;
+  return_1d?: number | null;
+  volume?: number | null;
+};
+
+export type StockSeriesBatch = {
+  as_of?: string;
+  count?: number;
+  limit?: number;
+  series?: Record<string, StockSeriesRow[]>;
+};
+
+export type MarketIntelligence = {
+  as_of?: string;
+  universe_size?: number;
+  latest_session_tickers?: number;
+  sessions?: number;
+  index?: {
+    level?: number | null;
+    return_1d?: number | null;
+    return_5d?: number | null;
+    return_20d?: number | null;
+    [key: string]: unknown;
+  };
+  regime?: {
+    label?: string | null;
+    reason?: string | null;
+    [key: string]: unknown;
+  };
+  [key: string]: unknown;
+};
+
 export type Monitor = {
   series?: Array<{
     date?: string;
@@ -79,6 +113,59 @@ export type Monitor = {
   context?: Record<string, unknown>;
   [key: string]: unknown;
 };
+
+export function buildMonitorFromBatch(
+  intelligence: MarketIntelligence,
+  batch: StockSeriesBatch,
+): Monitor {
+  const byDate = new Map<
+    string,
+    { returns: number[]; volume: number; coverage: number }
+  >();
+  Object.values(batch.series ?? {}).forEach((rows) => {
+    (rows ?? []).forEach((row) => {
+      const date = String(row.trading_date ?? "").slice(0, 10);
+      if (!date) return;
+      const bucket = byDate.get(date) ?? {
+        returns: [],
+        volume: 0,
+        coverage: 0,
+      };
+      bucket.coverage += 1;
+      bucket.volume += Number(row.volume) || 0;
+      const ret = firstNumber(row.return_1d);
+      if (ret !== null) bucket.returns.push(ret);
+      byDate.set(date, bucket);
+    });
+  });
+  let level = 100;
+  const series = [...byDate.keys()].sort().map((date, pointIndex) => {
+    const bucket = byDate.get(date) ?? { returns: [], volume: 0, coverage: 0 };
+    const meanReturn = bucket.returns.length
+      ? bucket.returns.reduce((total, value) => total + value, 0) /
+        bucket.returns.length
+      : 0;
+    if (pointIndex > 0) level *= 1 + meanReturn;
+    return {
+      date,
+      value: level,
+      index: level,
+      volume: bucket.volume,
+    };
+  });
+  return {
+    ...intelligence,
+    series,
+    context: {
+      as_of: intelligence.as_of ?? batch.as_of ?? null,
+      universe_size: intelligence.universe_size ?? batch.count ?? null,
+      sessions: intelligence.sessions ?? null,
+      equal_weight_level: intelligence.index?.level ?? null,
+      regime: intelligence.regime?.label ?? null,
+      latest_session_tickers: intelligence.latest_session_tickers ?? null,
+    },
+  };
+}
 
 export async function api<T>(
   path: string,

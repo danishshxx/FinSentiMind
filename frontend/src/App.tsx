@@ -3,10 +3,13 @@
 import { useEffect, useState } from "react";
 import {
   api,
+  buildMonitorFromBatch,
   Health,
+  MarketIntelligence,
   Meta,
   Monitor as MonitorData,
   Overview,
+  StockSeriesBatch,
 } from "./api";
 import { AppShell } from "./components/AppShell";
 import { nav, readMode, type Mode, type View } from "./components/shared";
@@ -17,6 +20,8 @@ import {
   OverviewView,
   WorkspaceView,
 } from "./components/views";
+
+const MONITOR_SERIES_LIMIT = 60;
 
 function App() {
   const [mode, setMode] = useState<Mode>(readMode);
@@ -65,9 +70,23 @@ function App() {
   }, [mode]);
   useEffect(() => {
     if (view !== "monitor" || monitor) return;
-    api<MonitorData>("/market/intelligence")
-      .then(setMonitor)
-      .catch(() => setMonitor(null));
+    let active = true;
+    // One batch request replaces the legacy per-ticker OHLCV fan-out. The
+    // session-capped limit keeps the payload small while still deriving an
+    // equal-weight path across the universe.
+    Promise.all([
+      api<MarketIntelligence>("/market/intelligence"),
+      api<StockSeriesBatch>(`/stocks/series?limit=${MONITOR_SERIES_LIMIT}`),
+    ])
+      .then(([intelligence, batch]) => {
+        if (active) setMonitor(buildMonitorFromBatch(intelligence, batch));
+      })
+      .catch(() => {
+        if (active) setMonitor(null);
+      });
+    return () => {
+      active = false;
+    };
   }, [view, monitor]);
   useEffect(() => {
     if (view !== "health" || health) return;
