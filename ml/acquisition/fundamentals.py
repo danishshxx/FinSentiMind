@@ -476,7 +476,19 @@ def _shares_series_asof(shares_full: Optional[pd.Series], period_end: date) -> O
         series.index = index.tz_convert("Asia/Jakarta").tz_localize(None).normalize()
     except Exception:
         return None
-    series = pd.to_numeric(series, errors="coerce").dropna()
+    raw_series = pd.to_numeric(series, errors="coerce")
+    rows_before = int(raw_series.size)
+    numeric_series = raw_series.dropna()
+    rows_after = int(numeric_series.size)
+    logger.info(
+        "event=shares_series_numeric_filter period_end=%s rows_before=%d "
+        "rows_after=%d non_numeric_dropped=%d",
+        period_end,
+        rows_before,
+        rows_after,
+        rows_before - rows_after,
+    )
+    series = numeric_series
     if series.empty:
         return None
     series = series.sort_index()

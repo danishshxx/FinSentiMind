@@ -448,3 +448,107 @@ def test_records_from_raw_normalizes_capex_and_lags():
     assert rec["shares_outstanding"] == 200.0
     assert rec["is_financial_sector"] is False
 
+
+
+# ---------------------------------------------------------------------------
+# Strict period_type separation (Task 124 Phase 2)
+# ---------------------------------------------------------------------------
+
+
+def test_output_columns_drop_simple_fcf():
+    from ml.features.fundamental_features import FEATURE_COLUMNS, OUTPUT_COLUMNS
+
+    assert "simple_fcf" not in OUTPUT_COLUMNS
+    assert "simple_fcf" not in FEATURE_COLUMNS
+    assert "fcff" in OUTPUT_COLUMNS
+
+
+def test_merge_asof_rejects_mixed_period_type_by_default():
+    daily = pd.DataFrame({
+        "ticker": ["AAA", "AAA"],
+        "date": pd.to_datetime(["2024-05-02", "2024-08-16"]),
+        "close": [10.0, 11.0],
+    })
+    features = compute_features(_fund_frame([
+        _fund_row(ticker="AAA", period_type="annual", period_end_date=date(2023, 12, 31), net_income=100.0),
+        _fund_row(ticker="AAA", period_type="quarterly", period_end_date=date(2024, 3, 31), net_income=20.0),
+    ]))
+    with pytest.raises(FeatureError, match="period_type"):
+        merge_fundamentals_asof(daily, features)
+
+
+def test_merge_asof_explicit_mixed_uses_annual_only_rows():
+    daily = pd.DataFrame({
+        "ticker": ["AAA", "AAA", "AAA"],
+        "date": pd.to_datetime(["2024-04-01", "2024-05-02", "2024-08-16"]),
+        "close": [10.0, 10.0, 10.0],
+    })
+    features = compute_features(_fund_frame([
+        _fund_row(ticker="AAA", period_type="annual", period_end_date=date(2023, 12, 31), net_income=100.0, total_equity=1000.0),
+        _fund_row(ticker="AAA", period_type="quarterly", period_end_date=date(2024, 3, 31), net_income=20.0, total_equity=1000.0),
+    ]))
+    annual_only = merge_fundamentals_asof(
+        daily, features, period_type="annual", allow_mixed_period_type=True
+    )
+    quarterly_only = merge_fundamentals_asof(
+        daily, features, period_type="quarterly", allow_mixed_period_type=True
+    )
+    assert len(annual_only) == len(daily) == len(quarterly_only)
+    # Annual statement (effective 2024-03-30) only shows up on/after that date.
+    assert annual_only.loc[0, "period_type"] == "annual"
+    assert annual_only.loc[0, "net_income"] == pytest.approx(100.0)
+    # 2024-05-02: annual still 100; quarterly effective 2024-05-15 is NOT visible yet.
+    assert annual_only.loc[1, "net_income"] == pytest.approx(100.0)
+    assert pd.isna(quarterly_only.loc[1, "period_type"])
+    # 2024-08-16: quarterly is now visible and its timeline carries only quarterly.
+    assert quarterly_only.loc[2, "period_type"] == "quarterly"
+    assert quarterly_only.loc[2, "net_income"] == pytest.approx(20.0)
+    assert annual_only.loc[2, "net_income"] == pytest.approx(100.0)
+    # Strict period_type column: annual timeline never contains quarterly rows.
+    assert set(annual_only["period_type"].dropna()) == {"annual"}
+    assert set(quarterly_only["period_type"].dropna()) == {"quarterly"}
+
+
+def test_sector_zscores_reject_mixed_period_type_unless_explicit():
+    from ml.features.fundamental_features import (
+        compute_period_features,
+        compute_sector_zscores,
+        validate_input,
+    )
+
+    rows = [
+        _fund_row(ticker="AAA", period_type="annual", period_end_date=date(2024, 12, 31), sector="Energi", net_income=100.0, total_equity=1000.0),
+        _fund_row(ticker="BBB", period_type="annual", period_end_date=date(2024, 12, 31), sector="Energi", net_income=200.0, total_equity=1000.0),
+        _fund_row(ticker="CCC", period_type="annual", period_end_date=date(2024, 12, 31), sector="Energi", net_income=400.0, total_equity=1000.0),
+        _fund_row(ticker="AAA", period_type="quarterly", period_end_date=date(2024, 12, 31), sector="Energi", net_income=50.0, total_equity=1000.0),
+        _fund_row(ticker="BBB", period_type="quarterly", period_end_date=date(2024, 12, 31), sector="Energi", net_income=100.0, total_equity=1000.0),
+        _fund_row(ticker="CCC", period_type="quarterly", period_end_date=date(2024, 12, 31), sector="Energi", net_income=500.0, total_equity=1000.0),
+    ]
+    period = compute_period_features(validate_input(_fund_frame(rows)))
+    with pytest.raises(FeatureError, match="period_type"):
+        compute_sector_zscores(period)
+
+    separate = compute_sector_zscores(
+        period, period_type="annual", allow_mixed_period_type=True
+    )
+    assert set(separate["period_type"]) == {"annual", "quarterly"}
+    assert len(separate) == len(period)
+
+    annual_expected = compute_sector_zscores(
+        period[period["period_type"] == "annual"], period_type="annual"
+    )
+    quarterly_expected = compute_sector_zscores(
+        period[period["period_type"] == "quarterly"], period_type="quarterly"
+    )
+    actual_annual = separate[separate["period_type"] == "annual"].set_index("ticker")["roe_sector_z"]
+    actual_quarterly = separate[separate["period_type"] == "quarterly"].set_index("ticker")["roe_sector_z"]
+    for ticker in ("AAA", "BBB", "CCC"):
+        assert actual_annual.loc[ticker] == pytest.approx(
+            annual_expected.set_index("ticker").loc[ticker, "roe_sector_z"]
+        )
+        assert actual_quarterly.loc[ticker] == pytest.approx(
+            quarterly_expected.set_index("ticker").loc[ticker, "roe_sector_z"]
+        )
+    # Different flow scale per period_type -> different cross-section, proving no mixing.
+    assert actual_annual.loc["AAA"] != pytest.approx(actual_quarterly.loc["AAA"])
+    assert actual_annual.loc["CCC"] != pytest.approx(actual_quarterly.loc["CCC"])

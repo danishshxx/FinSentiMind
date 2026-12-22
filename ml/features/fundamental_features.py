@@ -296,14 +296,60 @@ def compute_period_features(frame: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 
-def compute_sector_zscores(period_features: pd.DataFrame) -> pd.DataFrame:
+def compute_sector_zscores(
+    period_features: pd.DataFrame,
+    *,
+    period_type: str = "annual",
+    allow_mixed_period_type: bool = False,
+) -> pd.DataFrame:
     """Compute sector-relative Z-scores strictly point-in-time.
 
     Evaluation dates = unique ``effective_date`` values (each period's visible
     date). For each evaluation date ``d``, the peer universe is the latest
     statement effective on or before ``d`` for each ticker within the same
     sector. No statement with ``effective_date > d`` can enter the snapshot.
+
+    Annual (12-month flow) and quarterly (3-month flow) statements are never
+    mixed in one peer snapshot. The default ``period_type="annual"`` locks the
+    Track 1 timeline. If the input contains another/mixed ``period_type`` the
+    function fails fast unless ``allow_mixed_period_type=True`` is passed
+    explicitly; even then each period type is z-scored in its own timeline.
     """
+    _validate_period_type(period_type)
+    if "period_type" not in period_features.columns:
+        raise FeatureError("period_features must contain 'period_type'")
+    present = sorted(set(period_features["period_type"].dropna().astype(str)))
+    if not present:
+        raise FeatureError("period_features has no period_type values")
+    if present != [period_type]:
+        if not allow_mixed_period_type:
+            raise FeatureError(
+                "mixed or mismatched period_type in compute_sector_zscores: "
+                f"present={present} requested={period_type!r}. Pass "
+                "period_type='annual' (default) or allow_mixed_period_type=True "
+                "to compute each period type separately."
+            )
+        logger.info(
+            "event=compute_sector_zscores_mixed_explicit present=%s requested=%s",
+            present,
+            period_type,
+        )
+        frames: List[pd.DataFrame] = []
+        for pt in present:
+            subset = period_features[period_features["period_type"].astype(str) == pt]
+            logger.info(
+                "event=compute_sector_zscores_period_type period_type=%s rows=%d",
+                pt,
+                int(len(subset)),
+            )
+            frames.append(
+                compute_sector_zscores(subset, period_type=pt, allow_mixed_period_type=False)
+            )
+        combined = pd.concat(frames, ignore_index=True)
+        return combined.sort_values(
+            ["ticker", "period_end_date", "period_type"], kind="mergesort"
+        ).reset_index(drop=True)
+
     data = period_features.copy()
     data["effective_date"] = pd.to_datetime(data["effective_date"]).dt.normalize()
     data["period_end_date"] = pd.to_datetime(data["period_end_date"]).dt.normalize()
@@ -369,6 +415,8 @@ def merge_fundamentals_asof(
     fundamentals_df: pd.DataFrame,
     *,
     shares_df: Optional[pd.DataFrame] = None,
+    period_type: str = "annual",
+    allow_mixed_period_type: bool = False,
 ) -> pd.DataFrame:
     """Backward left-join of fundamentals onto daily OHLCV by ticker.
 
@@ -376,6 +424,21 @@ def merge_fundamentals_asof(
     with ``allow_exact_matches=True`` (a statement effective on date d is
     observable on d). Logs exact pre-join and post-join row counts and raises
     if the LEFT JOIN changes the row count.
+
+    Strict ``period_type`` separation: defaults to ``"annual"`` (Track 1 lock)
+    so annual 12-month and quarterly 3-month flow metrics never share one daily
+    timeline. A mixed or mismatched ``period_type`` column raises
+    ``FeatureError`` unless ``allow_mixed_period_type=True`` is passed, and even
+    then only rows matching ``period_type`` are merged (logged pre/post).
+
+    Assumption (audited 2026-12-18): ``effective_date`` is a conservative
+    filing proxy defined as ``period_end_date + 90d`` (annual) or ``+ 45d``
+    (quarterly) in ``compute_effective_date``. Because that lag already puts
+    the statement after its publication window, treating a statement as
+    observable on ``d`` (``allow_exact_matches=True``) does not leak future
+    information. If real filing timestamps are adopted later and a filing can
+    land after the 16:00 WIB close, ``effective_date`` MUST be shifted to the
+    next trading session (``t+1``) before this join.
 
     Dynamic multiples are computed from daily ``close`` and the point-in-time
     share count (daily ``shares_outstanding`` if provided, else statement share
@@ -385,6 +448,9 @@ def merge_fundamentals_asof(
         raise FeatureError("daily_ohlcv_df is empty")
     if fundamentals_df is None or fundamentals_df.empty:
         raise FeatureError("fundamentals_df is empty")
+    _validate_period_type(period_type)
+    if "period_type" not in fundamentals_df.columns:
+        raise FeatureError("fundamentals_df must contain 'period_type'")
 
     left = daily_ohlcv_df.copy()
     if "date" not in left.columns and "trading_date" in left.columns:
@@ -398,6 +464,32 @@ def merge_fundamentals_asof(
     left["date"] = left_dates.dt.normalize().astype("datetime64[ns]")
 
     right = fundamentals_df.copy()
+    present_types = sorted(set(right["period_type"].dropna().astype(str)))
+    if not present_types:
+        raise FeatureError("fundamentals_df has no period_type values")
+    if present_types != [period_type]:
+        if not allow_mixed_period_type:
+            raise FeatureError(
+                "mixed or mismatched period_type in merge_fundamentals_asof: "
+                f"present={present_types} requested={period_type!r}. Pass "
+                "period_type='annual' (default) or allow_mixed_period_type=True "
+                "to merge only the requested period type."
+            )
+        rows_before_filter = int(len(right))
+        right = right[right["period_type"].astype(str) == period_type].copy()
+        rows_after_filter = int(len(right))
+        logger.warning(
+            "event=merge_fundamentals_asof_period_type_filter requested=%s "
+            "present=%s rows_before=%d rows_after=%d",
+            period_type,
+            present_types,
+            rows_before_filter,
+            rows_after_filter,
+        )
+        if right.empty:
+            raise FeatureError(
+                f"fundamentals_df has no rows for period_type={period_type!r}"
+            )
     right = right.drop_duplicates(subset=["ticker", "effective_date"], keep="last")
     right["ticker"] = right["ticker"].astype(str).str.strip().str.upper()
     right["effective_date"] = pd.to_datetime(right["effective_date"]).dt.normalize().astype("datetime64[ns]")
@@ -490,6 +582,14 @@ class FeatureBuild:
     manifest: Dict[str, Any]
 
 
+def _validate_period_type(period_type: str) -> str:
+    if period_type not in ("annual", "quarterly"):
+        raise FeatureError(
+            f"period_type must be 'annual' or 'quarterly', got {period_type!r}"
+        )
+    return period_type
+
+
 def _replace_inf(data: pd.DataFrame, columns: Sequence[str]) -> pd.DataFrame:
     for col in columns:
         if col in data.columns:
@@ -505,7 +605,11 @@ def compute_features(raw_fundamentals: pd.DataFrame) -> pd.DataFrame:
     """Full period-level feature computation (no daily merge)."""
     data = validate_input(raw_fundamentals)
     period = compute_period_features(data)
-    with_z = compute_sector_zscores(period)
+    # Compute z-scores per period_type so annual and quarterly flow scales are
+    # never mixed in one peer snapshot.
+    with_z = compute_sector_zscores(
+        period, period_type="annual", allow_mixed_period_type=True
+    )
     with_z = _replace_inf(with_z, FEATURE_COLUMNS[: -len(PILLAR_VALUATION)])
     for col in ("roe_sector_z", "fcff_margin_sector_z", "der_sector_z"):
         with_z[col] = with_z[col].replace([np.inf, -np.inf], np.nan).astype("float64")
@@ -583,8 +687,9 @@ def build_quality_report(
             "fcff": "CFO + Interest Expense * (1 - effective_tax_rate) - abs(CapEx); effective tax rate = Tax Provision / Pretax Income only when both valid, else NaN.",
             "financials_exclusion": "is_financial_sector -> fcff/fcff_margin/capex_intensity/current_ratio forced NaN.",
             "growth": "pct_change per (ticker, period_type); first period NaN; no cross-period_type comparison.",
-            "sector_z": "strictly point-in-time peer snapshot: latest statement per ticker with effective_date <= evaluation date; count>=2 and std>0.",
+            "sector_z": "strictly point-in-time peer snapshot per period_type: latest statement per ticker with effective_date <= evaluation date; count>=2 and std>0; annual/quarterly never mixed.",
             "missing": "NaN preserved, never zero-filled.",
+            "period_type_lock": "merge_fundamentals_asof defaults to annual; mixed period_type raises unless explicitly allowed.",
         },
     }
 
@@ -648,6 +753,12 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT)
     parser.add_argument("--manifest", type=Path, default=DEFAULT_MANIFEST)
     parser.add_argument("--merge-daily", action="store_true", help="Also merge onto active daily OHLCV and save")
+    parser.add_argument(
+        "--period-type",
+        choices=("annual", "quarterly"),
+        default="annual",
+        help="Reporting period type for daily merge (Track 1 lock: annual).",
+    )
     parser.add_argument("--daily-ohlcv", type=Path, default=None)
     parser.add_argument("--merged-output", type=Path, default=DEFAULT_DATA_DIR / "fundamental_features_daily.parquet")
     parser.add_argument("--json", action="store_true")
@@ -667,7 +778,9 @@ def main(argv: Optional[List[str]] = None) -> int:
             merged_before = int(len(daily))
             if "trading_date" in daily.columns and "date" not in daily.columns:
                 daily = daily.rename(columns={"trading_date": "date"})
-            merged = merge_fundamentals_asof(daily, build.features)
+            merged = merge_fundamentals_asof(
+                daily, build.features, period_type=args.period_type
+            )
             merged_after = int(len(merged))
             if merged_after != merged_before:
                 raise FeatureError(f"daily merge row count mismatch pre={merged_before} post={merged_after}")
@@ -675,6 +788,7 @@ def main(argv: Optional[List[str]] = None) -> int:
             merged_summary = {
                 "daily_rows_pre": merged_before,
                 "daily_rows_post": merged_after,
+                "daily_period_type": args.period_type,
                 "merged_output": str(args.merged_output),
             }
     except Exception as exc:
