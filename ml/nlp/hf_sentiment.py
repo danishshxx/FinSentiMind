@@ -4,9 +4,12 @@ Hard guarantees:
 
 - CPU-batched deterministic inference (seed 42), model ID and revision recorded.
 - ``s_hf = P(positive) - P(negative)`` from the Hugging Face classifier.
+- ``s_hf_damped = (P(positive) - P(negative)) / (1 - P(neutral) + 0.05)``
+  counters neutral-probability compression while raw ``s_hf`` is kept intact.
 - ``s_lexicon = clip(raw_lexicon_score / 3.0, -1, 1)`` so both signals live on
   the same [-1, 1] polarity scale.
-- ``nlp_divergence = abs(s_hf - s_lexicon)`` (no imputation).
+- ``nlp_divergence = abs(s_hf - s_lexicon)`` and
+  ``nlp_divergence_damped = abs(s_hf_damped - s_lexicon)`` (no imputation).
 - ``sector_spillover`` is the same-session sector mean sentiment of OTHER
   tickers in the same sector (self-excluded).
 - News is mapped to the next verified IDX session with a strict 16:00 WIB
@@ -58,6 +61,7 @@ NEWS_CUTOFF = time(16, 0)
 SEED = 42
 MAX_LENGTH = 128
 BATCH_SIZE = 16
+DAMPING_FLOOR = 0.05
 
 # Model card README label_index for the primary model:
 # LABEL_0 -> positive, LABEL_1 -> neutral, LABEL_2 -> negative.
@@ -89,10 +93,12 @@ SENTIMENT_COLUMNS: List[str] = [
     "p_neutral",
     "p_negative",
     "s_hf",
+    "s_hf_damped",
     "lexicon_label",
     "lexicon_raw_score",
     "s_lexicon",
     "nlp_divergence",
+    "nlp_divergence_damped",
     "sector_spillover",
     "sector_spillover_count",
     "model_id",
@@ -141,7 +147,9 @@ class ModelCardExample(BaseModel):
     ticker: Optional[str] = None
     s_lexicon: float
     s_hf: float
+    s_hf_damped: float
     nlp_divergence: float
+    nlp_divergence_damped: float
     p_positive: float
     p_neutral: float
     p_negative: float
@@ -179,6 +187,11 @@ class HfModelCard(BaseModel):
     sector_spillover_populated: int
     examples_selection: str
     examples: List[ModelCardExample]
+    damping_floor: float = DAMPING_FLOOR
+    mean_p_neutral: float = 0.0
+    median_s_hf: float = 0.0
+    s_hf_damped_quantiles: Dict[str, float] = Field(default_factory=dict)
+    oecd_bom_waktu_case: Optional[Dict[str, Any]] = None
     kaggle_eval: Dict[str, Any] = Field(default_factory=lambda: {"status": "NOT_RUN"})
     notes: List[str] = Field(default_factory=list)
 
@@ -210,6 +223,22 @@ def s_lexicon_from_score(raw_score: float) -> float:
     """Normalize the unbounded lexicon score to [-1, 1] polarity."""
     value = float(raw_score) if raw_score is not None and not pd.isna(raw_score) else 0.0
     return float(np.clip(value / 3.0, -1.0, 1.0))
+
+
+def compute_s_hf_damped(p_positive: Any, p_negative: Any, p_neutral: Any) -> Any:
+    """Damped HF polarity: (p_pos - p_neg) / (1 - p_neu + 0.05).
+
+    Addresses neutral-probability compression without amplifying neutral noise.
+    """
+    pos = np.asarray(p_positive, dtype=float)
+    neg = np.asarray(p_negative, dtype=float)
+    neu = np.asarray(p_neutral, dtype=float)
+    denominator = 1.0 - neu + DAMPING_FLOOR
+    denominator = np.where(denominator > 0, denominator, np.nan)
+    out = (pos - neg) / denominator
+    if np.ndim(out) == 0:
+        return float(out)
+    return out
 
 
 def compute_nlp_divergence(s_hf: Any, s_lexicon: Any) -> Any:
@@ -513,10 +542,18 @@ def score_articles(
     frame["p_neutral"] = hf["p_neutral"].to_numpy()
     frame["p_negative"] = hf["p_negative"].to_numpy()
     frame["s_hf"] = hf["s_hf"].to_numpy()
+    frame["s_hf_damped"] = compute_s_hf_damped(
+        frame["p_positive"].to_numpy(),
+        frame["p_negative"].to_numpy(),
+        frame["p_neutral"].to_numpy(),
+    )
     frame["lexicon_label"] = lexicon_labels
     frame["lexicon_raw_score"] = lexicon_raw
     frame["s_lexicon"] = [s_lexicon_from_score(v) for v in lexicon_raw]
     frame["nlp_divergence"] = compute_nlp_divergence(frame["s_hf"].to_numpy(), frame["s_lexicon"].to_numpy())
+    frame["nlp_divergence_damped"] = compute_nlp_divergence(
+        frame["s_hf_damped"].to_numpy(), frame["s_lexicon"].to_numpy()
+    )
 
     if "ticker" not in frame.columns:
         frame["ticker"] = None
@@ -572,12 +609,61 @@ def build_examples(scored: pd.DataFrame, news: pd.DataFrame, *, limit: int = 5) 
             ticker=None if pd.isna(row["ticker"]) else str(row["ticker"]),
             s_lexicon=round(float(row["s_lexicon"]), 6),
             s_hf=round(float(row["s_hf"]), 6),
+            s_hf_damped=round(float(row["s_hf_damped"]), 6),
             nlp_divergence=round(float(row["nlp_divergence"]), 6),
+            nlp_divergence_damped=round(float(row["nlp_divergence_damped"]), 6),
             p_positive=round(float(row["p_positive"]), 6),
             p_neutral=round(float(row["p_neutral"]), 6),
             p_negative=round(float(row["p_negative"]), 6),
         ))
     return examples
+
+
+def build_neutral_diagnostics(
+    scored: pd.DataFrame,
+    news: pd.DataFrame,
+    *,
+    quantiles: Sequence[float] = (0.01, 0.05, 0.25, 0.5, 0.75, 0.95, 0.99),
+) -> Dict[str, Any]:
+    """Neutral-compression diagnostics + full OECD 'Bom Waktu' case for the card."""
+    p_neutral = pd.to_numeric(scored.get("p_neutral"), errors="coerce")
+    s_hf = pd.to_numeric(scored.get("s_hf"), errors="coerce")
+    s_hf_damped = pd.to_numeric(scored.get("s_hf_damped"), errors="coerce")
+    q_payload: Dict[str, float] = {}
+    for q in quantiles:
+        value = s_hf_damped.quantile(q) if s_hf_damped.notna().any() else float("nan")
+        q_payload[f"p{int(round(q * 100)):02d}"] = round(float(value), 6)
+    titles = (
+        news.drop_duplicates(subset=["article_id"]).set_index("article_id")["title"].astype(str).to_dict()
+        if "article_id" in news.columns and "title" in news.columns
+        else {}
+    )
+    oecd_case: Optional[Dict[str, Any]] = None
+    for _, row in scored.iterrows():
+        headline = titles.get(row.get("article_id"), "")
+        lowered = headline.lower()
+        if "oecd" in lowered and "bom waktu" in lowered:
+            oecd_case = {
+                "article_id": str(row.get("article_id")),
+                "headline": headline[:240],
+                "published_at": str(row.get("published_at")),
+                "source": str(row.get("source")),
+                "p_positive": round(float(row.get("p_positive")), 6),
+                "p_neutral": round(float(row.get("p_neutral")), 6),
+                "p_negative": round(float(row.get("p_negative")), 6),
+                "s_lexicon": round(float(row.get("s_lexicon")), 6),
+                "s_hf": round(float(row.get("s_hf")), 6),
+                "s_hf_damped": round(float(row.get("s_hf_damped")), 6),
+                "nlp_divergence": round(float(row.get("nlp_divergence")), 6),
+                "nlp_divergence_damped": round(float(row.get("nlp_divergence_damped")), 6),
+            }
+            break
+    return {
+        "mean_p_neutral": round(float(p_neutral.mean()), 6) if p_neutral.notna().any() else 0.0,
+        "median_s_hf": round(float(s_hf.median()), 6) if s_hf.notna().any() else 0.0,
+        "s_hf_damped_quantiles": q_payload,
+        "oecd_bom_waktu_case": oecd_case,
+    }
 
 
 def _canonical_kaggle_label(value: Any) -> Optional[str]:
@@ -691,6 +777,7 @@ def run_pipeline(
     import transformers
 
     examples = build_examples(scored, news.reset_index(drop=True), limit=5)
+    diagnostics = build_neutral_diagnostics(scored, news.reset_index(drop=True))
     kaggle_eval: Dict[str, Any] = {"status": "NOT_RUN"}
     if config.eval_kaggle_csv:
         if scorer_for_eval is None:
@@ -722,8 +809,10 @@ def run_pipeline(
         transformers_version=str(transformers.__version__),
         formulas={
             "s_hf": "P(positive) - P(negative)",
+            "s_hf_damped": "(P(positive) - P(negative)) / (1 - P(neutral) + 0.05)",
             "s_lexicon": "clip(raw_lexicon_weighted_score / 3.0, -1, 1)",
             "nlp_divergence": "abs(s_hf - s_lexicon)",
+            "nlp_divergence_damped": "abs(s_hf_damped - s_lexicon)",
             "sector_spillover": "same-session mean s_hf of OTHER tickers in same sector (self-excluded)",
         },
         freeze_cutoff=config.freeze_cutoff.isoformat(),
@@ -735,6 +824,11 @@ def run_pipeline(
         sector_spillover_populated=int(report["sector_spillover_populated"]),
         examples_selection="top_5_by_nlp_divergence_desc_then_article_id",
         examples=examples,
+        damping_floor=DAMPING_FLOOR,
+        mean_p_neutral=diagnostics["mean_p_neutral"],
+        median_s_hf=diagnostics["median_s_hf"],
+        s_hf_damped_quantiles=diagnostics["s_hf_damped_quantiles"],
+        oecd_bom_waktu_case=diagnostics["oecd_bom_waktu_case"],
         kaggle_eval=kaggle_eval,
         notes=[
             "Scored text is the RSS title only; article body is never stored or persisted.",
@@ -742,15 +836,22 @@ def run_pipeline(
             "Articles after the frozen calendar are marked PENDING, never assigned a synthetic session.",
             "Derived Parquet stores scores + metadata/URL only (no headline text).",
             "HF primary model labels come from the official model card README label_index.",
+            (
+                f"Neutral-probability compression observed (mean p_neutral={diagnostics['mean_p_neutral']:.4f}); "
+                "s_hf_damped re-scales polarity with floor 0.05 while raw s_hf is preserved."
+            ),
+            "Pass --kaggle-csv <local.csv> to compute offline Kaggle CNBC ID benchmark stats; otherwise kaggle_eval stays NOT_RUN.",
         ],
     ).model_dump(mode="json")
 
     _atomic_write_parquet(scored, Path(config.output_path))
     write_json_atomic(Path(config.model_card_path), card)
     logger.info(
-        "event=hf_sentiment_saved articles=%d mapped=%d session_mapped=%d pending=%d model=%s",
+        "event=hf_sentiment_saved articles=%d mapped=%d session_mapped=%d pending=%d "
+        "model=%s mean_p_neutral=%.4f median_s_hf=%.4f",
         len(scored), card["mapped_articles"], card["session_mapped_articles"],
         card["pending_outside_calendar"], card["model_id"],
+        card["mean_p_neutral"], card["median_s_hf"],
     )
     return scored, card
 
@@ -767,7 +868,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--batch-size", type=int, default=BATCH_SIZE)
     parser.add_argument("--max-length", type=int, default=MAX_LENGTH)
     parser.add_argument("--freeze-cutoff", type=str, default=FREEZE_CUTOFF.isoformat())
-    parser.add_argument("--eval-kaggle-csv", type=Path, default=None)
+    parser.add_argument(
+        "--kaggle-csv", "--eval-kaggle-csv", dest="eval_kaggle_csv",
+        type=Path, default=None,
+        help="Optional local Kaggle CNBC ID CSV for offline benchmark stats.",
+    )
     parser.add_argument("--json", action="store_true")
     return parser
 

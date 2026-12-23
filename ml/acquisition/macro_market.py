@@ -722,6 +722,17 @@ def run_acquisition(
     if frame["trading_date"].duplicated().any():
         raise MacroMarketError("macro frame contains duplicate trading_date rows")
 
+    pink_gate_note = (
+        "Pink Sheet active-feature gate: coal/nickel/CPO columns excluded from "
+        "MACRO_FEATURES when months_stale_vs_cutoff > 6."
+    )
+    pink_report = sources.get("pink_sheet")
+    if pink_report is not None:
+        stale_note = next(
+            (n for n in pink_report.notes if n.startswith("months_stale_vs_cutoff=")), None
+        )
+        if stale_note:
+            pink_gate_note = f"{pink_gate_note} Current {stale_note}."
     manifest = MacroMarketManifest(
         generated_at=_utc_now_iso(),
         freeze_cutoff=config.freeze_cutoff.isoformat(),
@@ -735,6 +746,7 @@ def run_acquisition(
             "^JKSE matched by exact session date only; gaps never forward-filled.",
             "BI-Rate announcement_date <= session date; 2026-12-16 excluded.",
             "Pink Sheet monthly observation M available on first day of M+1.",
+            pink_gate_note,
         ],
     ).model_dump(mode="json")
 

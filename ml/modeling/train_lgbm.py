@@ -26,6 +26,7 @@ import gc
 import json
 import math
 import sys
+import traceback
 import warnings
 from datetime import date, datetime, timezone
 from pathlib import Path
@@ -59,10 +60,16 @@ LABEL_HORIZON = 5
 EMBARGO_SESSIONS = 5
 TARGET_THRESHOLD = 0.004
 INITIAL_TRAIN_SESSIONS = 180
-N_FOLDS = 5
+N_FOLDS = 3
+RF_TREES = 50
 TRADING_DAYS_PER_YEAR = 252
 BUY_COST_BPS = 15.0
 SELL_COST_BPS = 25.0
+PINK_SHEET_FEATURES: List[str] = ["coal_aud_usd_mt", "nickel_usd_mt", "cpo_usd_mt"]
+PINK_SHEET_MAX_STALE_MONTHS = 6
+LIQUID_MIN_CLOSE_IDR = 100.0
+LIQUID_MIN_MEDIAN_TRADED_VALUE_IDR = 500_000_000.0
+LIQUID_TRADED_VALUE_WINDOW = 20
 
 TECHNICAL_FEATURES: List[str] = [
     "return_1d",
@@ -127,6 +134,16 @@ MODEL_A_FEATURES: List[str] = [*TECHNICAL_FEATURES, *MACRO_FEATURES]
 MODEL_B_FEATURES: List[str] = [*MODEL_A_FEATURES, *FUNDAMENTAL_FEATURES]
 FEATURE_SETS: Dict[str, List[str]] = {"A": MODEL_A_FEATURES, "B": MODEL_B_FEATURES}
 MODEL_FAMILIES: List[str] = ["LogisticRegression", "RandomForest", "LightGBM"]
+FUNDAMENTAL_PILLARS: Dict[str, List[str]] = {
+    "profitability": ["roe", "roa", "gross_margin", "operating_margin", "net_margin"],
+    "cash_flow": ["fcff", "fcff_margin", "earnings_quality", "capex_intensity"],
+    "solvency": ["debt_to_equity", "current_ratio", "interest_coverage"],
+    "growth": ["revenue_growth", "net_income_growth", "fcff_growth"],
+    "valuation": [
+        "roe_sector_z", "fcff_margin_sector_z", "der_sector_z",
+        "dynamic_earnings_yield", "dynamic_fcff_yield", "dynamic_book_to_market",
+    ],
+}
 
 RAW_PRICE_COLUMNS = ["ticker", "trading_date", "open", "high", "low", "close", "volume"]
 QUANT_COLUMNS = [
@@ -163,7 +180,7 @@ class TrainConfig(BaseModel):
     max_positions: int = Field(default=50, ge=1)
     buy_cost_bps: float = BUY_COST_BPS
     sell_cost_bps: float = SELL_COST_BPS
-    rf_trees: int = Field(default=100, ge=10, le=500)
+    rf_trees: int = Field(default=RF_TREES, ge=10, le=500)
     lgbm_estimators: int = Field(default=200, ge=20, le=1000)
     shap_max_rows: int = Field(default=3000, ge=100, le=20000)
     min_test_names: int = Field(default=5, ge=2)
@@ -372,6 +389,129 @@ def _derive_macro_features(macro: pd.DataFrame) -> pd.DataFrame:
     return frame
 
 
+def detect_stale_pink_sheet(
+    macro: Optional[pd.DataFrame],
+    freeze_cutoff: date = FREEZE_CUTOFF,
+) -> Dict[str, Any]:
+    """Measure Pink Sheet staleness vs cutoff and decide the active-feature gate."""
+    report: Dict[str, Any] = {
+        "pink_sheet_as_of_month": None,
+        "months_stale_vs_cutoff": None,
+        "gate_months": PINK_SHEET_MAX_STALE_MONTHS,
+        "gate_triggered": False,
+        "dropped_features": [],
+    }
+    if macro is None or "pinksheet_as_of_month" not in macro.columns:
+        return report
+    as_of = pd.to_datetime(macro["pinksheet_as_of_month"], errors="coerce").dropna()
+    if as_of.empty:
+        return report
+    last = pd.Timestamp(as_of.max())
+    months_stale = int(
+        (freeze_cutoff.year - last.year) * 12 + (freeze_cutoff.month - last.month)
+    )
+    report["pink_sheet_as_of_month"] = last.strftime("%Y-%m")
+    report["months_stale_vs_cutoff"] = months_stale
+    if months_stale > PINK_SHEET_MAX_STALE_MONTHS:
+        report["gate_triggered"] = True
+        report["dropped_features"] = list(PINK_SHEET_FEATURES)
+    return report
+
+
+def resolve_active_feature_sets(
+    macro: Optional[pd.DataFrame],
+    freeze_cutoff: date = FREEZE_CUTOFF,
+) -> Tuple[Dict[str, List[str]], Dict[str, Any]]:
+    """Return Model A/B feature lists with stale Pink Sheet columns gated out."""
+    gate = detect_stale_pink_sheet(macro, freeze_cutoff=freeze_cutoff)
+    dropped = set(gate["dropped_features"])
+    active_macro = [col for col in MACRO_FEATURES if col not in dropped]
+    model_a = [*TECHNICAL_FEATURES, *active_macro]
+    model_b = [*model_a, *FUNDAMENTAL_FEATURES]
+    gate["active_macro_features"] = active_macro
+    gate["model_a_n_features"] = len(model_a)
+    gate["model_b_n_features"] = len(model_b)
+    logger.info(
+        "event=pink_sheet_stale_gate months_stale=%s gate_months=%d triggered=%s dropped=%s",
+        gate["months_stale_vs_cutoff"], PINK_SHEET_MAX_STALE_MONTHS,
+        gate["gate_triggered"], gate["dropped_features"],
+    )
+    return {"A": model_a, "B": model_b}, gate
+
+
+def drop_zero_variance_train_features(
+    x_train: pd.DataFrame,
+    feature_names: Sequence[str],
+) -> Tuple[List[str], List[str]]:
+    """Drop constant/all-NaN columns using training-fold data only."""
+    kept: List[str] = []
+    dropped: List[str] = []
+    for name in feature_names:
+        if name not in x_train.columns:
+            dropped.append(name)
+            continue
+        values = pd.to_numeric(x_train[name], errors="coerce")
+        if values.notna().sum() == 0 or values.nunique(dropna=True) <= 1:
+            dropped.append(name)
+        else:
+            kept.append(name)
+    return kept, dropped
+
+
+def add_liquidity_filter(
+    frame: pd.DataFrame,
+    all_sessions: Sequence[Any],
+    *,
+    window: int = LIQUID_TRADED_VALUE_WINDOW,
+    min_close_idr: float = LIQUID_MIN_CLOSE_IDR,
+    min_median_traded_value_idr: float = LIQUID_MIN_MEDIAN_TRADED_VALUE_IDR,
+) -> pd.DataFrame:
+    """Attach point-in-time liquidity at signal session ``t``.
+
+    Uses only data up to and including session ``t``: ``close_t >= 100`` IDR and
+    trailing 20-session median daily traded value (``close * volume``) >= 500M IDR.
+    No ``t+1..t+5`` information enters the mask.
+    """
+    n_sessions = len(list(all_sessions))
+    if frame.empty:
+        out = frame.copy()
+        out["median_traded_value_20d"] = np.nan
+        out["is_liquid_t"] = False
+        return out
+    working = frame[["ticker", "session_idx", "close", "volume"]].copy()
+    working["ticker"] = working["ticker"].astype(str)
+    working["dollar_volume"] = (
+        pd.to_numeric(working["close"], errors="coerce")
+        * pd.to_numeric(working["volume"], errors="coerce")
+    )
+    wide = working.pivot_table(
+        index="session_idx", columns="ticker", values="dollar_volume", aggfunc="first"
+    )
+    wide = wide.reindex(index=np.arange(n_sessions))
+    median_wide = wide.rolling(window=window, min_periods=window).median()
+    long = median_wide.reset_index().melt(
+        id_vars="session_idx", var_name="ticker", value_name="median_traded_value_20d"
+    )
+    long["ticker"] = long["ticker"].astype(str)
+    pre = int(len(frame))
+    out = frame.copy()
+    out["ticker"] = out["ticker"].astype(str)
+    out = out.merge(long, on=["ticker", "session_idx"], how="left", validate="one_to_one")
+    if len(out) != pre:
+        raise ModelingError(f"liquidity merge changed row count: {pre}->{len(out)}")
+    out["is_liquid_t"] = (
+        (pd.to_numeric(out["close"], errors="coerce") >= min_close_idr)
+        & (out["median_traded_value_20d"] >= min_median_traded_value_idr)
+    ).fillna(False).astype(bool)
+    logger.info(
+        "event=liquid_filter rows_before=%d rows_after=%d liquid_rows=%d window=%d "
+        "min_close_idr=%.2f min_median_traded_value_idr=%.2f",
+        pre, len(out), int(out["is_liquid_t"].sum()), window,
+        min_close_idr, min_median_traded_value_idr,
+    )
+    return out
+
+
 def assemble_modeling_frame(
     *,
     config: TrainConfig,
@@ -454,6 +594,7 @@ def assemble_modeling_frame(
         horizon=config.label_horizon,
         threshold=config.target_threshold,
     )
+    merged = add_liquidity_filter(merged, all_sessions)
 
     if fundamentals is not None and not fundamentals.empty:
         annual_features = fundamentals.copy()
@@ -490,6 +631,7 @@ def assemble_modeling_frame(
 
     keep_cols = [
         "ticker", "trading_date", "session_idx", "open", "close", "volume",
+        "median_traded_value_20d", "is_liquid_t",
         "entry_open", "exit_close", "forward_return", "ew_return_5d",
         "excess_return_5d", "target", "jkse_forward_return",
         "excess_return_5d_jkse", "target_jkse",
@@ -681,7 +823,7 @@ def _secondary_jkse_metrics(predictions: pd.DataFrame) -> Dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def build_model(family: str, *, seed: int = SEED, rf_trees: int = 100, lgbm_estimators: int = 200):
+def build_model(family: str, *, seed: int = SEED, rf_trees: int = RF_TREES, lgbm_estimators: int = 200):
     if family == "LogisticRegression":
         return Pipeline([
             ("imputer", SimpleImputer(strategy="median", keep_empty_features=True)),
@@ -788,13 +930,13 @@ def stationarity_tests(
     return out
 
 
-def compute_shap_top_features(
+def compute_shap_mean_abs(
     models_and_test: List[Tuple[Any, pd.DataFrame, List[str]]],
     *,
     seed: int = SEED,
     max_rows_per_fold: int = 3000,
-    top_n: int = 10,
-) -> List[Dict[str, Any]]:
+) -> Tuple[Dict[str, float], int]:
+    """Aggregate mean |SHAP| per feature across folds (Model B LightGBM)."""
     import shap
 
     rng = np.random.default_rng(seed)
@@ -823,12 +965,98 @@ def compute_shap_top_features(
             agg_abs[name] = agg_abs.get(name, 0.0) + float(abs_vals[:, j].sum())
         agg_count += int(values.shape[0])
     if agg_count == 0:
+        return {}, 0
+    return {name: value / agg_count for name, value in agg_abs.items()}, agg_count
+
+
+def compute_shap_top_features(
+    models_and_test: List[Tuple[Any, pd.DataFrame, List[str]]],
+    *,
+    seed: int = SEED,
+    max_rows_per_fold: int = 3000,
+    top_n: int = 10,
+) -> List[Dict[str, Any]]:
+    mean_abs, agg_count = compute_shap_mean_abs(
+        models_and_test, seed=seed, max_rows_per_fold=max_rows_per_fold
+    )
+    if agg_count == 0:
         return []
-    ranked = sorted(agg_abs.items(), key=lambda kv: kv[1], reverse=True)[:top_n]
+    ranked = sorted(mean_abs.items(), key=lambda kv: kv[1], reverse=True)[:top_n]
     return [
-        {"rank": i + 1, "feature": name, "mean_abs_shap": value / agg_count}
+        {"rank": i + 1, "feature": name, "mean_abs_shap": value}
         for i, (name, value) in enumerate(ranked)
     ]
+
+
+def _ranked_shap(mean_abs: Dict[str, float]) -> List[Dict[str, Any]]:
+    ranked = sorted(mean_abs.items(), key=lambda kv: kv[1], reverse=True)
+    return [
+        {"rank": i + 1, "feature": name, "mean_abs_shap": float(value)}
+        for i, (name, value) in enumerate(ranked)
+    ]
+
+
+def summarize_shap_families(
+    mean_abs: Dict[str, float],
+    *,
+    technical_features: Sequence[str],
+    macro_features: Sequence[str],
+    fundamental_features: Sequence[str] = FUNDAMENTAL_FEATURES,
+) -> Dict[str, Any]:
+    """Group mean |SHAP| into Technical / Macro / 5-Pillar Fundamentals."""
+    total = float(sum(mean_abs.values()))
+
+    def _aggregate(features: Sequence[str]) -> Dict[str, Any]:
+        items = sorted(
+            ((name, float(mean_abs[name])) for name in features if name in mean_abs),
+            key=lambda kv: kv[1], reverse=True,
+        )
+        subtotal = float(sum(value for _, value in items))
+        return {
+            "n_features": len(items),
+            "total_mean_abs_shap": subtotal,
+            "share": (subtotal / total) if total > 0 else float("nan"),
+            "features": [
+                {"feature": name, "mean_abs_shap": value} for name, value in items
+            ],
+        }
+
+    fundamentals = _aggregate(fundamental_features)
+    pillars: Dict[str, Any] = {}
+    fundamental_total = float(fundamentals["total_mean_abs_shap"])
+    for pillar, cols in FUNDAMENTAL_PILLARS.items():
+        pillar_items = sorted(
+            ((name, float(mean_abs[name])) for name in cols if name in mean_abs),
+            key=lambda kv: kv[1], reverse=True,
+        )
+        subtotal = float(sum(value for _, value in pillar_items))
+        pillars[pillar] = {
+            "n_features": len(pillar_items),
+            "total_mean_abs_shap": subtotal,
+            "share_within_fundamentals": (
+                subtotal / fundamental_total if fundamental_total > 0 else float("nan")
+            ),
+            "features": [
+                {"feature": name, "mean_abs_shap": value} for name, value in pillar_items
+            ],
+        }
+    ranked_fundamentals = sorted(
+        ((name, float(mean_abs[name])) for name in fundamental_features if name in mean_abs),
+        key=lambda kv: kv[1], reverse=True,
+    )[:5]
+    return {
+        "total_mean_abs_shap": total,
+        "families": {
+            "Technical": _aggregate(technical_features),
+            "Macro": _aggregate(macro_features),
+            "Fundamentals_5Pillar": fundamentals,
+        },
+        "fundamental_pillars": pillars,
+        "top5_fundamental_features": [
+            {"rank": i + 1, "feature": name, "mean_abs_shap": value}
+            for i, (name, value) in enumerate(ranked_fundamentals)
+        ],
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -920,6 +1148,13 @@ def run_ablation(
     if missing_a or missing_b:
         raise ModelingError(f"missing modeling features: A={missing_a} B={missing_b}")
 
+    macro_for_gate = macro_sessions
+    if macro_for_gate is None and Path(config.macro_path).is_file():
+        macro_for_gate = pd.read_parquet(config.macro_path)
+    feature_sets, pink_sheet_gate = resolve_active_feature_sets(
+        macro_for_gate, freeze_cutoff=config.freeze_cutoff
+    )
+
     folds = purged_walk_forward_folds(
         all_sessions,
         n_folds=config.n_folds,
@@ -951,7 +1186,7 @@ def run_ablation(
                 f"fold {fold['fold']} too small after zero-volume exclusion: "
                 f"train={len(train_df)} test={len(test_df)}"
             )
-        fold_records.append({
+        fold_record = {
             **fold,
             "train_rows_before_zero_volume": train_before,
             "train_zero_volume_dropped": train_before - int(len(train_df)),
@@ -961,7 +1196,10 @@ def run_ablation(
             "test_rows": int(len(test_df)),
             "train_positive_rate": float(train_df["target"].mean()),
             "test_positive_rate": float(test_df["target"].mean()),
-        })
+            "zero_variance_dropped_features": {},
+            "zero_variance_drop_rule": "fit_strictly_on_X_train_per_fold",
+        }
+        fold_records.append(fold_record)
         logger.info(
             "event=fold_ready fold=%d train_rows=%d (zero_vol_dropped=%d) "
             "test_rows=%d (zero_vol_dropped=%d) embargo_gap=%d",
@@ -971,7 +1209,16 @@ def run_ablation(
         y_train = train_df["target"].astype(int).to_numpy()
 
         for model_set in ("A", "B"):
-            features = FEATURE_SETS[model_set]
+            features, dropped_zero_variance = drop_zero_variance_train_features(
+                train_df, feature_sets[model_set]
+            )
+            fold_record["zero_variance_dropped_features"][model_set] = dropped_zero_variance
+            logger.info(
+                "event=zero_variance_feature_drop fold=%d model_set=%s "
+                "features_before=%d features_after=%d dropped=%s",
+                fold["fold"], model_set, len(feature_sets[model_set]),
+                len(features), dropped_zero_variance,
+            )
             X_train = train_df[features]
             X_test = test_df[features]
             for family in MODEL_FAMILIES:
@@ -984,6 +1231,7 @@ def run_ablation(
                 proba = model.predict_proba(X_test)[:, 1]
                 pred_frame = test_df[[
                     "ticker", "trading_date", "session_idx", "volume",
+                    "close", "median_traded_value_20d", "is_liquid_t",
                     "forward_return", "excess_return_5d", "target",
                     "excess_return_5d_jkse", "target_jkse",
                 ]].copy()
@@ -1010,26 +1258,46 @@ def run_ablation(
                     fold["fold"], combo, len(train_df), len(test_df),
                     fold_cls["roc_auc"], fold_cls["f1"],
                 )
-        del train_df, test_df
+        del X_train, X_test, train_df, test_df
         gc.collect()
 
+    logger.info("event=folds_complete folds=%d", len(fold_records))
     results: List[Dict[str, Any]] = []
     table_rows: List[Dict[str, Any]] = []
-    for model_set in ("A", "B"):
-        for family in MODEL_FAMILIES:
-            combo = f"{model_set}_{family}"
-            preds = pd.concat(predictions_by_combo[combo], ignore_index=True)
-            preds = preds.sort_values(["session_idx", "ticker"], kind="mergesort").reset_index(drop=True)
-            summary = _metric_summary(preds)
-            portfolio = portfolio_backtest(
-                preds,
+
+    def _evaluate_slice(subset: pd.DataFrame) -> Dict[str, Any]:
+        if subset.empty:
+            return {
+                "rows": 0,
+                "pooled_classification": {},
+                "portfolio": {"rebalances": 0, "trade_count": 0, "low_trade_count_flag": True},
+            }
+        return {
+            "rows": int(len(subset)),
+            "pooled_classification": _metric_summary(subset),
+            "portfolio": portfolio_backtest(
+                subset,
                 top_decile=config.top_decile,
                 min_positions=config.min_positions,
                 max_positions=config.max_positions,
                 buy_cost_bps=config.buy_cost_bps,
                 sell_cost_bps=config.sell_cost_bps,
                 horizon=config.label_horizon,
-            )
+            ),
+        }
+
+    for model_set in ("A", "B"):
+        for family in MODEL_FAMILIES:
+            combo = f"{model_set}_{family}"
+            preds = pd.concat(predictions_by_combo[combo], ignore_index=True)
+            preds = preds.sort_values(["session_idx", "ticker"], kind="mergesort").reset_index(drop=True)
+            all_slice = _evaluate_slice(preds)
+            liquid_preds = preds[preds["is_liquid_t"].fillna(False).astype(bool)].copy()
+            liquid_slice = _evaluate_slice(liquid_preds)
+            summary = all_slice["pooled_classification"]
+            portfolio = all_slice["portfolio"]
+            liquid_summary = liquid_slice["pooled_classification"]
+            liquid_portfolio = liquid_slice["portfolio"]
             secondary = _secondary_jkse_metrics(preds)
             fold_frames = pd.DataFrame(fold_classification[combo])
             cv_mean = {
@@ -1050,6 +1318,10 @@ def run_ablation(
                 "model_family_actual": actual_family,
                 "pooled_classification": summary,
                 "portfolio": portfolio,
+                "slices": {
+                    "all_active": all_slice,
+                    "liquid_subuniverse": liquid_slice,
+                },
                 "secondary_sensitivity_jkse": secondary,
                 "cv_mean": cv_mean,
                 "cv_std": cv_std,
@@ -1073,24 +1345,66 @@ def run_ablation(
                 "CV_ROC_AUC_std": round(cv_std["roc_auc"], 4),
                 "JKSE_AUC": round(secondary.get("roc_auc", float("nan")), 4),
                 "JKSE_Rank_IC": round(secondary.get("rank_ic_mean", float("nan")), 4),
+                "Liquid_Rows": int(liquid_slice["rows"]),
+                "Liquid_AUC": round(liquid_summary.get("roc_auc", float("nan")), 4),
+                "Liquid_Rank_IC": round(liquid_summary.get("rank_ic_mean", float("nan")), 4),
+                "Liquid_CAGR": round(liquid_portfolio.get("cagr", float("nan")), 4),
+                "Liquid_Sharpe": round(liquid_portfolio.get("sharpe", float("nan")), 4),
+                "Liquid_Sortino": round(liquid_portfolio.get("sortino", float("nan")), 4),
+                "Liquid_Calmar": round(liquid_portfolio.get("calmar", float("nan")), 4),
+                "Liquid_MDD": round(liquid_portfolio.get("mdd", float("nan")), 4),
+                "Liquid_Turnover": round(liquid_portfolio.get("mean_turnover_one_way", float("nan")), 4),
+                "Liquid_Trade_Count": int(liquid_portfolio.get("trade_count", 0)),
+                "Liquid_Flag": "LOW_TRADES(<30)" if liquid_portfolio.get("low_trade_count_flag", True) else "",
             })
 
+    logger.info("event=results_complete combos=%d", len(results))
+    active_model_b = feature_sets["B"]
+    active_macro = [c for c in MACRO_FEATURES if c in active_model_b]
+    active_technical = [c for c in TECHNICAL_FEATURES if c in active_model_b]
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         stationarity = stationarity_tests(
-            frame, feature_columns=[*TECHNICAL_FEATURES, *MACRO_FEATURES, *FUNDAMENTAL_FEATURES]
+            frame, feature_columns=[*active_technical, *active_macro, *FUNDAMENTAL_FEATURES]
         )
-    top_shap = compute_shap_top_features(
-        shap_models, seed=config.seed, max_rows_per_fold=config.shap_max_rows, top_n=10
+    logger.info("event=stationarity_complete features=%d", len(stationarity))
+    logger.info("event=shap_start models=%d", len(shap_models))
+    mean_abs_shap, shap_rows = compute_shap_mean_abs(
+        shap_models, seed=config.seed, max_rows_per_fold=config.shap_max_rows
+    )
+    logger.info("event=shap_complete rows=%d features=%d", shap_rows, len(mean_abs_shap))
+    ranked_shap = _ranked_shap(mean_abs_shap)
+    top_shap = ranked_shap[:10]
+    shap_family_summary = summarize_shap_families(
+        mean_abs_shap,
+        technical_features=active_technical,
+        macro_features=active_macro,
+        fundamental_features=FUNDAMENTAL_FEATURES,
+    )
+    shap_family_summary["rows_aggregated"] = int(shap_rows)
+    shap_family_summary["selection"] = (
+        "Mean |SHAP| across pooled out-of-fold Model B LightGBM test samples"
     )
 
     ablation_table = pd.DataFrame(table_rows)
     _write_csv(ablation_table, artifact_dir / "ablation_table.csv")
     write_json_atomic(artifact_dir / "stationarity.json", stationarity)
-    write_json_atomic(artifact_dir / "shap_top10.json", {"selection": "Top-10 mean |SHAP| Model B LightGBM out-of-fold test samples", "top_features": top_shap})
+    write_json_atomic(artifact_dir / "shap_top10.json", {
+        "selection": "Top-10 mean |SHAP| Model B LightGBM out-of-fold test samples",
+        "rows_aggregated": int(shap_rows),
+        "top_features": top_shap,
+    })
+    write_json_atomic(artifact_dir / "shap_all_features.json", {
+        "selection": "All features mean |SHAP| Model B LightGBM out-of-fold test samples",
+        "rows_aggregated": int(shap_rows),
+        "features": ranked_shap,
+    })
+    write_json_atomic(artifact_dir / "shap_family_summary.json", shap_family_summary)
     write_json_atomic(artifact_dir / "fold_manifest.json", {
         "generated_at": _utc_now_iso(),
         "config": config.model_dump(mode="json"),
+        "pink_sheet_gate": pink_sheet_gate,
+        "zero_variance_drop_rule": "fit_strictly_on_X_train_per_fold",
         "folds": fold_records,
     })
 
@@ -1099,10 +1413,20 @@ def run_ablation(
         "generated_at": _utc_now_iso(),
         "config": config.model_dump(mode="json"),
         "data_info": data_info,
+        "pink_sheet_gate": pink_sheet_gate,
         "folds": fold_records,
         "results": results,
         "ablation_table": table_rows,
         "top_shap": top_shap,
+        "shap_family_summary": shap_family_summary,
+        "slices": {
+            "all_active": "zero-volume rows excluded at signal session t; current universe",
+            "liquid_subuniverse": (
+                "strictly point-in-time at signal t: close_t >= 100 IDR and trailing "
+                "20-session median traded value (close*volume) >= 500,000,000 IDR; "
+                "no look-ahead into t+1..t+5"
+            ),
+        },
         "stationarity_summary": {
             name: info.get("verdict", info.get("status")) for name, info in stationarity.items()
         },
@@ -1111,6 +1435,8 @@ def run_ablation(
             "fold_manifest": str(artifact_dir / "fold_manifest.json"),
             "stationarity": str(artifact_dir / "stationarity.json"),
             "shap_top10": str(artifact_dir / "shap_top10.json"),
+            "shap_all_features": str(artifact_dir / "shap_all_features.json"),
+            "shap_family_summary": str(artifact_dir / "shap_family_summary.json"),
         },
         "notes": [
             "Signal at close t; entry open t+1; exit close t+5 in exact session indices.",
@@ -1120,6 +1446,18 @@ def run_ablation(
             "Imputer/scaler fit strictly inside each training fold.",
             "IDX costs: buy 15 bps, sell 25 bps (round-trip 40 bps); non-overlapping 5-session top-decile equal-weight portfolio.",
             "Embargo gap >= 5 sessions after last training label exit before test block.",
+            (
+                f"Defaults aligned with memory-stable run: n_folds={config.n_folds}, "
+                f"rf_trees={config.rf_trees}; 5-fold/RF100 attempts hit environment memory pressure."
+            ),
+            (
+                "Pink Sheet active-feature gate: coal_aud_usd_mt/nickel_usd_mt/cpo_usd_mt excluded "
+                f"from MACRO_FEATURES when months_stale_vs_cutoff > {PINK_SHEET_MAX_STALE_MONTHS} "
+                f"(current months_stale={pink_sheet_gate['months_stale_vs_cutoff']}, "
+                f"triggered={pink_sheet_gate['gate_triggered']})."
+            ),
+            "Zero-variance features auto-dropped using X_train only inside each fold (logged in fold_manifest.json).",
+            "Liquid sub-universe slice: point-in-time close_t >= 100 IDR and trailing 20-session median traded value >= 500,000,000 IDR.",
         ],
     }
     write_json_atomic(artifact_dir / "ablation_metrics.json", manifest)
@@ -1129,6 +1467,16 @@ def run_ablation(
             "",
             f"Generated: {manifest['generated_at']}",
             f"Rows: {data_info.get('rows')} | Tickers: {data_info.get('tickers')} | Sessions: {data_info.get('sessions')}",
+            (
+                f"Config: n_folds={config.n_folds} | rf_trees={config.rf_trees} | "
+                f"embargo={config.embargo_sessions} | horizon={config.label_horizon} | seed={config.seed}"
+            ),
+            (
+                f"Pink Sheet gate: months_stale={pink_sheet_gate['months_stale_vs_cutoff']} | "
+                f"triggered={pink_sheet_gate['gate_triggered']} | dropped={pink_sheet_gate['dropped_features']}"
+            ),
+            "",
+            "## Slice 1 — `all_active` (zero-volume excluded at t)",
             "",
             "| Model Set | Model | ROC-AUC | F1 | Rank IC | CAGR | Sharpe | Sortino | Calmar | MDD | Turnover | Trade Count | Flag |",
             "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
@@ -1138,6 +1486,44 @@ def run_ablation(
                 "| {Model Set} | {Model} | {ROC-AUC} | {F1} | {Rank IC} | {CAGR} | {Sharpe} | "
                 "{Sortino} | {Calmar} | {MDD} | {Turnover} | {Trade Count} | {Flag} |".format(**row)
             )
+        report_lines += [
+            "",
+            "## Slice 2 — `liquid_subuniverse` (point-in-time at t: close>=100 IDR & trailing 20-session median traded value>=500M IDR)",
+            "",
+            "| Model Set | Model | Liquid Rows | ROC-AUC | Rank IC | CAGR | Sharpe | Sortino | Calmar | MDD | Turnover | Trade Count | Flag |",
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|",
+        ]
+        for row in table_rows:
+            report_lines.append(
+                "| {Model Set} | {Model} | {Liquid_Rows} | {Liquid_AUC} | {Liquid_Rank_IC} | "
+                "{Liquid_CAGR} | {Liquid_Sharpe} | {Liquid_Sortino} | {Liquid_Calmar} | "
+                "{Liquid_MDD} | {Liquid_Turnover} | {Liquid_Trade_Count} | {Liquid_Flag} |".format(**row)
+            )
+        report_lines += [
+            "",
+            "## SHAP Family Summary (Model B LightGBM, mean |SHAP|)",
+            "",
+            f"Rows aggregated: {shap_rows} | Total mean |SHAP|: {shap_family_summary['total_mean_abs_shap']:.6f}",
+            "",
+            "| Family | Total mean|SHAP| | Share | N features |",
+            "|---|---|---|---|",
+        ]
+        for family_name, info in shap_family_summary["families"].items():
+            report_lines.append(
+                f"| {family_name} | {info['total_mean_abs_shap']:.6f} | {info['share']:.4f} | {info['n_features']} |"
+            )
+        report_lines += ["", "### Fundamental Pillars", "", "| Pillar | Total mean|SHAP| | Share within fundamentals | N features |", "|---|---|---|---|"]
+        for pillar, info in shap_family_summary["fundamental_pillars"].items():
+            report_lines.append(
+                f"| {pillar} | {info['total_mean_abs_shap']:.6f} | {info['share_within_fundamentals']:.4f} | {info['n_features']} |"
+            )
+        report_lines += ["", "### Top-5 Fundamental Features (SHAP)", ""]
+        for item in shap_family_summary["top5_fundamental_features"]:
+            report_lines.append(
+                f"{item['rank']}. `{item['feature']}` mean|SHAP|={item['mean_abs_shap']:.6f}"
+            )
+        if not shap_family_summary["top5_fundamental_features"]:
+            report_lines.append("SHAP_UNAVAILABLE")
         report_lines += ["", "## Top-10 SHAP (Model B LightGBM)", ""]
         for item in top_shap:
             report_lines.append(f"{item['rank']}. `{item['feature']}` mean|SHAP|={item['mean_abs_shap']:.6f}")
@@ -1163,7 +1549,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--embargo-sessions", type=int, default=EMBARGO_SESSIONS)
     parser.add_argument("--n-folds", type=int, default=N_FOLDS)
     parser.add_argument("--initial-train-sessions", type=int, default=INITIAL_TRAIN_SESSIONS)
-    parser.add_argument("--rf-trees", type=int, default=100)
+    parser.add_argument("--rf-trees", type=int, default=RF_TREES)
     parser.add_argument("--lgbm-estimators", type=int, default=200)
     parser.add_argument("--json", action="store_true")
     return parser
@@ -1189,6 +1575,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         manifest = run_ablation(config)
     except Exception as exc:
         logger.error("Track 1 ablation failed: %s", exc)
+        logger.error("event=ablation_traceback %s", traceback.format_exc().replace("\n", " | "))
         return 1
     summary = {
         "artifact_dir": str(args.artifact_dir),

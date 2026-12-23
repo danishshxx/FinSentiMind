@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import date, datetime, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import numpy as np
@@ -21,16 +22,32 @@ from ml.acquisition.macro_market import (
 )
 from ml.features.fundamental_features import FeatureError, merge_fundamentals_asof
 from ml.modeling.train_lgbm import (
+    FUNDAMENTAL_FEATURES,
+    LIQUID_MIN_CLOSE_IDR,
+    LIQUID_MIN_MEDIAN_TRADED_VALUE_IDR,
+    MACRO_FEATURES,
+    N_FOLDS,
+    PINK_SHEET_FEATURES,
+    RF_TREES,
+    TECHNICAL_FEATURES,
     TrainConfig,
     add_forward_targets,
+    add_liquidity_filter,
     build_model,
+    build_parser as build_track1_parser,
     classification_metrics,
+    drop_zero_variance_train_features,
     portfolio_backtest,
     purged_walk_forward_folds,
+    resolve_active_feature_sets,
+    summarize_shap_families,
 )
 from ml.nlp.hf_sentiment import (
     assign_sector_spillover,
+    build_neutral_diagnostics,
+    build_parser as build_track2_parser,
     compute_nlp_divergence,
+    compute_s_hf_damped,
     evaluate_kaggle_csv,
     map_published_to_session,
     resolve_label_mapping,
@@ -339,3 +356,239 @@ def test_evaluate_kaggle_csv_reports_missing_file_honestly(tmp_path):
     bad.write_text("foo,bar\n1,2\n", encoding="utf-8")
     result2 = evaluate_kaggle_csv(bad, scorer=lambda texts: None)
     assert result2["status"] == "UNAVAILABLE"
+
+
+# ---------------------------------------------------------------------------
+# Phase 2.1 polish: stale Pink Sheet gate, zero-variance in-fold, liquidity,
+# SHAP families, damped polarity & diagnostics
+# ---------------------------------------------------------------------------
+
+
+def test_pink_sheet_gate_drops_stale_columns_only_after_six_months():
+    stale_macro = pd.DataFrame({
+        "pinksheet_as_of_month": pd.to_datetime(["2024-12-01", "2024-12-01"]),
+    })
+    sets, gate = resolve_active_feature_sets(stale_macro, freeze_cutoff=date(2026, 12, 4))
+    assert gate["months_stale_vs_cutoff"] == 24
+    assert gate["gate_triggered"] is True
+    assert gate["dropped_features"] == PINK_SHEET_FEATURES
+    for col in PINK_SHEET_FEATURES:
+        assert col not in sets["A"]
+        assert col not in sets["B"]
+    assert "oil_return_5d" in sets["A"]
+    # Fundamental features remain only in Model B.
+    assert "fcff" not in sets["A"] and "fcff" in sets["B"]
+
+    fresh_macro = pd.DataFrame({
+        "pinksheet_as_of_month": pd.to_datetime(["2026-10-01"]),
+    })
+    fresh_sets, fresh_gate = resolve_active_feature_sets(fresh_macro, freeze_cutoff=date(2026, 12, 4))
+    assert fresh_gate["months_stale_vs_cutoff"] == 2
+    assert fresh_gate["gate_triggered"] is False
+    assert all(col in fresh_sets["A"] for col in MACRO_FEATURES)
+    assert all(col in fresh_sets["A"] for col in TECHNICAL_FEATURES)
+
+
+def test_zero_variance_drop_is_fit_strictly_on_train_fold_only():
+    x_train = pd.DataFrame({
+        "variable": [0.1, 0.2, 0.3, 0.4],
+        "constant": [1.0, 1.0, 1.0, 1.0],
+        "all_nan": [np.nan, np.nan, np.nan, np.nan],
+    })
+    x_test = pd.DataFrame({
+        "variable": [0.5],
+        "constant": [9.0],  # would vary in test, but must not influence the drop
+        "all_nan": [3.0],
+    })
+    kept, dropped = drop_zero_variance_train_features(
+        x_train, ["variable", "constant", "all_nan", "missing_col"]
+    )
+    assert kept == ["variable"]
+    assert dropped == ["constant", "all_nan", "missing_col"]
+    # Test column variation never rescues a train-constant feature.
+    assert x_test["constant"].nunique() == 1
+
+
+def test_liquidity_filter_is_point_in_time_and_uses_trailing_20_sessions():
+    sessions = list(pd.date_range("2026-01-05", periods=25, freq="B"))
+    rows = []
+    for idx, ts in enumerate(sessions):
+        rows.append({
+            "ticker": "LOWPX", "trading_date": ts, "session_idx": idx,
+            "close": 50.0, "volume": 100_000_000.0,  # rich traded value but cheap price
+        })
+        rows.append({
+            "ticker": "THIN", "trading_date": ts, "session_idx": idx,
+            "close": 200.0, "volume": 1000.0,  # traded value 200k < 500M
+        })
+        # LIQ: 20 first sessions at 200k value, then huge spike only at idx >= 22.
+        volume = 2_500_000.0 if idx >= 22 else 1000.0
+        rows.append({
+            "ticker": "LIQ", "trading_date": ts, "session_idx": idx,
+            "close": 200.0, "volume": volume,
+        })
+        # LIQH: consistently >= 500M from the very first session.
+        rows.append({
+            "ticker": "LIQH", "trading_date": ts, "session_idx": idx,
+            "close": 200.0, "volume": 2_500_000.0,
+        })
+        # LIQ_SPIKE: huge volume only at the future session 22+, never before.
+        volume_spike = 5_000_000.0 if idx >= 22 else 1000.0
+        rows.append({
+            "ticker": "LIQ_SPIKE", "trading_date": ts, "session_idx": idx,
+            "close": 200.0, "volume": volume_spike,
+        })
+    frame = pd.DataFrame(rows)
+    out = add_liquidity_filter(frame, sessions)
+    assert len(out) == len(frame)
+    by_key = out.set_index(["ticker", "session_idx"])
+    # Trailing 20-session window requires 20 observations: idx 18 has 19, idx 19 has 20.
+    assert pd.isna(by_key.loc[("LIQH", 18), "median_traded_value_20d"])
+    assert by_key.loc[("LIQH", 18), "is_liquid_t"] == False  # noqa: E712
+    assert by_key.loc[("LIQH", 19), "is_liquid_t"] == True  # noqa: E712
+    assert by_key.loc[("LIQH", 19), "median_traded_value_20d"] == pytest.approx(
+        LIQUID_MIN_MEDIAN_TRADED_VALUE_IDR
+    )
+    # Price gate: LOWPX never liquid regardless of traded value.
+    assert not out.loc[out["ticker"] == "LOWPX", "is_liquid_t"].any()
+    assert LIQUID_MIN_CLOSE_IDR == 100.0
+    # THIN fails traded-value gate.
+    assert not out.loc[out["ticker"] == "THIN", "is_liquid_t"].any()
+    # Point-in-time: LIQ_SPIKE at idx 21 has 19 low + 2 high? window covers 2..21 all low.
+    # Session 22 includes its own spike but median over 20 sessions (3..22) is still low.
+    assert by_key.loc[("LIQ_SPIKE", 21), "is_liquid_t"] == False  # noqa: E712
+    assert by_key.loc[("LIQ_SPIKE", 22), "is_liquid_t"] == False  # noqa: E712
+    # Future spikes (idx >= 22) must never affect earlier masks.
+    assert by_key.loc[("LIQ_SPIKE", 21), "median_traded_value_20d"] == pytest.approx(200.0 * 1000.0)
+    # LIQ becomes liquid only once >=11 of its trailing 20 sessions are high value.
+    assert by_key.loc[("LIQ", 22), "is_liquid_t"] == False  # noqa: E712
+    assert by_key.loc[("LIQ", 24), "is_liquid_t"] == False  # 3 spikes < 11 -> median still low
+
+
+def test_shap_family_summary_totals_and_top_fundamentals():
+    mean_abs = {
+        "return_1d": 0.05,
+        "close_to_sma_200": 0.03,
+        "jkse_return_5d": 0.04,
+        "oil_return_5d": 0.02,
+    }
+    for i, feature in enumerate(FUNDAMENTAL_FEATURES):
+        mean_abs[feature] = 0.001 * (i + 1)
+    summary = summarize_shap_families(
+        mean_abs,
+        technical_features=[c for c in TECHNICAL_FEATURES],
+        macro_features=[c for c in MACRO_FEATURES if c in mean_abs],
+        fundamental_features=FUNDAMENTAL_FEATURES,
+    )
+    assert summary["total_mean_abs_shap"] == pytest.approx(sum(mean_abs.values()))
+    shares = [info["share"] for info in summary["families"].values()]
+    assert sum(shares) == pytest.approx(1.0)
+    assert summary["families"]["Technical"]["n_features"] == 2
+    assert summary["families"]["Macro"]["n_features"] == 2
+    assert summary["families"]["Fundamentals_5Pillar"]["n_features"] == len(FUNDAMENTAL_FEATURES)
+    assert set(summary["fundamental_pillars"]) == {
+        "profitability", "cash_flow", "solvency", "growth", "valuation",
+    }
+    top5 = summary["top5_fundamental_features"]
+    assert len(top5) == 5
+    assert top5[0]["feature"] == FUNDAMENTAL_FEATURES[-1]
+    assert [item["mean_abs_shap"] for item in top5] == sorted(
+        [item["mean_abs_shap"] for item in top5], reverse=True
+    )
+
+
+def test_config_defaults_match_memory_stable_run_and_cli():
+    cfg = TrainConfig()
+    assert cfg.n_folds == N_FOLDS == 3
+    assert cfg.rf_trees == RF_TREES == 50
+    args = build_track1_parser().parse_args([])
+    assert args.n_folds == 3
+    assert args.rf_trees == 50
+    # Track 2 CLI alias for local Kaggle CSV.
+    args_t2 = build_track2_parser().parse_args(["--kaggle-csv", "cnbc.csv"])
+    assert args_t2.eval_kaggle_csv == Path("cnbc.csv")
+
+
+def test_s_hf_damped_formula_and_divergence():
+    p_pos, p_neu, p_neg = 0.8, 0.1, 0.1
+    expected = (p_pos - p_neg) / (1.0 - p_neu + 0.05)
+    assert compute_s_hf_damped(p_pos, p_neg, p_neu) == pytest.approx(expected)
+    arr = compute_s_hf_damped(
+        np.array([p_pos, 0.0, np.nan]),
+        np.array([p_neg, 0.0, 0.1]),
+        np.array([p_neu, 1.0, 0.9]),
+    )
+    assert arr.shape == (3,)
+    assert arr[0] == pytest.approx(expected)
+    assert arr[1] == pytest.approx(0.0)
+    assert np.isnan(arr[2])
+    assert compute_nlp_divergence(arr[0], 0.2) == pytest.approx(abs(expected - 0.2))
+    # High neutral probability compresses raw s_hf; damping lifts magnitude.
+    compressed = compute_s_hf_damped(0.03, 0.02, 0.95)
+    assert abs(compressed) > abs(0.03 - 0.02)
+
+
+def test_deterministic_three_sentence_polarity_cases():
+    cases = [
+        ("Laba emiten melonjak positif", np.array([[3.0, 0.0, -2.0]]), 0, "positive"),
+        ("Perusahaan melaporkan hasil netral", np.array([[0.0, 3.0, 0.0]]), 1, "neutral"),
+        ("Rugi besar membebani emiten", np.array([[-2.0, 0.0, 3.0]]), 2, "negative"),
+    ]
+    first_pass = []
+    for sentence, logits, expected_index, expected_label in cases:
+        probs = softmax_rows(logits)
+        assert probs.shape == (1, 3)
+        assert probs.sum() == pytest.approx(1.0)
+        assert int(probs.argmax(axis=1)[0]) == expected_index
+        s_hf = float(probs[0, 0] - probs[0, 2])
+        s_hf_damped = compute_s_hf_damped(probs[0, 0], probs[0, 2], probs[0, 1])
+        if expected_label == "positive":
+            assert s_hf > 0 and s_hf_damped > 0
+        elif expected_label == "negative":
+            assert s_hf < 0 and s_hf_damped < 0
+        else:
+            assert s_hf == pytest.approx(0.0) and s_hf_damped == pytest.approx(0.0)
+        first_pass.append((sentence, round(float(s_hf), 8), round(float(s_hf_damped), 8), expected_label))
+    # Deterministic repeat run yields identical values.
+    second_pass = []
+    for sentence, logits, _, expected_label in cases:
+        probs = softmax_rows(logits)
+        second_pass.append((
+            sentence,
+            round(float(probs[0, 0] - probs[0, 2]), 8),
+            round(float(compute_s_hf_damped(probs[0, 0], probs[0, 2], probs[0, 1])), 8),
+            expected_label,
+        ))
+    assert first_pass == second_pass
+
+
+def test_neutral_diagnostics_records_oecd_case_and_quantiles():
+    news = pd.DataFrame({
+        "article_id": ["a1", "a2"],
+        "title": [
+            'OECD Ramal Ekonomi Dunia Tumbuh 3,2%-Waspada Ada 3 "Bom Waktu"',
+            "Harga pangan naik",
+        ],
+    })
+    scored = pd.DataFrame({
+        "article_id": ["a1", "a2"],
+        "published_at": ["2026-12-04 19:20:00+07:00", "2026-12-04 20:00:00+07:00"],
+        "source": ["CNBC Indonesia", "Detik"],
+        "p_positive": [0.003874, 0.02],
+        "p_neutral": [0.23479, 0.96],
+        "p_negative": [0.761336, 0.02],
+        "s_lexicon": [0.333333, 0.5],
+        "s_hf": [-0.757462, 0.0],
+        "s_hf_damped": [-0.757462 / (1 - 0.23479 + 0.05), 0.0],
+        "nlp_divergence": [1.090795, 0.5],
+        "nlp_divergence_damped": [abs(-0.757462 / (1 - 0.23479 + 0.05) - 0.333333), 0.5],
+    })
+    diag = build_neutral_diagnostics(scored, news)
+    assert diag["mean_p_neutral"] == pytest.approx((0.23479 + 0.96) / 2, abs=1e-6)
+    assert diag["median_s_hf"] == pytest.approx((-0.757462 + 0.0) / 2, abs=1e-6)
+    assert set(diag["s_hf_damped_quantiles"]) == {"p01", "p05", "p25", "p50", "p75", "p95", "p99"}
+    assert diag["oecd_bom_waktu_case"] is not None
+    assert "OECD" in diag["oecd_bom_waktu_case"]["headline"]
+    assert diag["oecd_bom_waktu_case"]["s_hf"] == pytest.approx(-0.757462)
+    assert diag["oecd_bom_waktu_case"]["p_neutral"] == pytest.approx(0.23479)
+    assert diag["oecd_bom_waktu_case"]["s_hf_damped"] != pytest.approx(-0.757462)
