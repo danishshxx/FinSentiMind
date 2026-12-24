@@ -8,6 +8,8 @@ from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
+from app.schemas.agent_memo import AgentMemo, MemoRequest
+from ml.agent.deepseek_memo import generate_memo
 from ml.research.ml_pipeline import load_latest_research_report
 from app.services.market_data import (
     DataUnavailableError,
@@ -203,6 +205,15 @@ def market_intelligence(request: Request) -> dict:
 @router.get("/research/latest", summary="Latest research-only model report")
 def research_latest() -> dict:
     return load_latest_research_report()
+
+
+@router.post(
+    "/research/memo",
+    response_model=AgentMemo,
+    summary="Grounded research memo from local evidence",
+)
+def research_memo(payload: MemoRequest) -> AgentMemo:
+    return generate_memo(payload)
 
 
 @router.get("/capabilities", summary="Integrated research-suite availability")
