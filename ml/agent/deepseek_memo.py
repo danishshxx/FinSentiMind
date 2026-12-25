@@ -1,9 +1,15 @@
-"""Grounded DeepSeek research memo agent with offline deterministic fallback.
+"""Grounded DeepSeek research-memo agent with $0 deterministic fallback.
 
-The DeepSeek API key is read only from the ``DEEPSEEK_API_KEY`` environment
-variable and is never logged, printed, or included in returned artifacts.
-Without a key (or with ``--dry-run``) the agent returns a deterministic memo
-built exclusively from local evidence keys, with ``fallback_used=True``.
+Secrets are read only from ``os.environ``:
+
+* ``DEEPSEEK_API_KEY`` (required to call the live API; never logged/printed).
+* ``DEEPSEEK_BASE_URL`` (optional, default ``https://api.deepseek.com``).
+* ``DEEPSEEK_MODEL`` (optional, default ``deepseek-chat``).
+
+Without a key, with ``--dry-run``, or on any HTTP/schema/grounding failure,
+the agent returns a deterministic memo built only from the supplied request
+payload with ``provider = "deterministic_fallback"`` and
+``fallback_used = True``.
 """
 
 from __future__ import annotations
@@ -11,500 +17,91 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import math
 import os
+from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
 from app.schemas.agent_memo import (
+    AgentMemoRequest,
+    AgentMemoResponse,
+    CORE_FUNDAMENTAL_FIELDS,
     INSUFFICIENT_EVIDENCE,
-    AgentMemo,
-    MemoClaim,
-    MemoRequest,
-    OK_STATUS,
+    FundamentalsAnnual,
+    MemoConstraints,
+    ModelOutput,
+    SentimentDualNlp,
+    ShapSummary,
+    has_fundamentals_available,
+    has_sentiment_signals,
+    payload_path_exists,
+    requires_insufficient_evidence,
+    requires_low_liquidity_caveat,
+    requires_mdhugol_caveat,
+    validate_memo_against_request,
 )
 
 
 logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_ABLATION_PATH = (
-    PROJECT_ROOT / "ml" / "data" / "models" / "lgbm_v1" / "ablation_metrics.json"
-)
-DEFAULT_MODEL_CARD_PATH = (
-    PROJECT_ROOT / "ml" / "data" / "sentiment" / "hf_model_card.json"
-)
-DEFAULT_AUDIT_PATH = (
-    PROJECT_ROOT / "docs" / "audits" / "g4_master_active_diff.json"
-)
+DEFAULT_DATA_ROOT = PROJECT_ROOT / "ml" / "data"
+MAX_AS_OF_DATE = date(2026, 12, 4)
 
 API_KEY_ENV = "DEEPSEEK_API_KEY"
-DEEPSEEK_API_URL = "https://api.deepseek.com/chat/completions"
-DEEPSEEK_MODEL = "deepseek-chat"
-DEFAULT_QUESTION = "Ringkas temuan riset utama dan batasannya."
+BASE_URL_ENV = "DEEPSEEK_BASE_URL"
+MODEL_ENV = "DEEPSEEK_MODEL"
+DEFAULT_BASE_URL = "https://api.deepseek.com"
+DEFAULT_MODEL = "deepseek-chat"
 
-CORE_EVIDENCE_KEYS: Tuple[str, ...] = (
-    "model_b_lightgbm.all_active.cagr",
-    "model_b_lightgbm.liquid_subuniverse.cagr",
-    "mdhugol.mean_p_neutral",
-)
+SHOWCASE_TICKERS: Tuple[str, ...] = ("TLKM", "TAXI", "BAPI")
+_LIQUID_MIN_CLOSE_IDR = 100.0
+_LIQUID_MIN_MEDIAN_TRADED_VALUE_IDR = 500_000_000.0
+# Audited B_LightGBM values from ml/data/models/lgbm_v1/ablation_metrics.json.
+_AUDITED_LIQUID_SLICE_METRICS = {
+    "liquid_cagr": 0.0006026091181581261,
+    "all_active_cagr": 1.6421538702733902,
+    "liquid_sharpe": 0.21932035663647467,
+    "all_active_sharpe": 2.2596901204312547,
+}
 
 SYSTEM_PROMPT = """\
-Kamu adalah FinSentiMind Research Memo Agent yang hanya boleh memakai EVIDENCE.
+Kamu adalah FinSentiMind Grounded Research Memo Agent. Balas HANYA JSON valid
+yang mengikuti kontrak AgentMemoResponse dengan field persis:
+ticker, as_of_date, stance, thesis_bullets (maks 3), key_risks, cited_keys,
+disclaimer, provider, fallback_used.
 
 ATURAN WAJIB:
-1. Balas HANYA JSON valid berbentuk:
-   {"status": "OK" | "INSUFFICIENT_EVIDENCE", "claims": [{"text": "...", "cited_keys": ["..."]}], "caveats": ["..."]}
-2. Setiap claim wajib mengutip minimally satu key yang ada PERSIS di EVIDENCE lewat "cited_keys".
-   Jangan pernah menyebut key, angka, ticker, atau tanggal yang tidak ada di EVIDENCE.
-3. DILARANG membuat target harga nominal ("price target", "target harga", "TP Rp ..."), rekomendasi beli/jual, atau janji return.
-4. Jika EVIDENCE tidak cukup untuk menjawab pertanyaan, balas:
-   {"status": "INSUFFICIENT_EVIDENCE", "claims": [], "caveats": ["..."]}.
-5. Bila key tersedia, WAJIB menyebut caveat liquid_subuniverse: Model B LightGBM CAGR 0.0006 vs all_active 1.6422
-   (slice point-in-time; performa all_active tidak boleh digeneralisasi).
-6. Bila key tersedia, WAJIB menyebut caveat mdhugol neutral compression: mean_p_neutral=0.9504
-   dan bahwa s_hf_damped dipakai untuk mengurangi kompresi netral.
-7. Semua output adalah riset edukatif read-only, bukan nasihat investasi dan bukan sinyal eksekusi.
+1. Gunakan HANYA angka, tanggal, dan fakta yang ada di INPUT JSON. Dilarang
+   mengarang metrik, ticker, tanggal, probabilitas, atau angka lain.
+2. Setiap item cited_keys wajib berupa dotted JSON path yang benar-benar ADA
+   di INPUT (contoh: "fundamentals_annual.roe",
+   "model_output.rank_ic_context", "sentiment_dual_nlp.s_hf_damped").
+   cited_keys wajib non-kosong; jangan mengutip key yang tidak ada.
+3. DILARANG membuat target harga nominal atau prediksi harga: jangan menulis
+   "Rp 123", "price target", "target price", "target harga", atau "TP".
+4. key_risks WAJIB memuat:
+   - survivorship bias: universe 917 ticker aktif tidak memuat 64 saham
+     delisted (master-only);
+   - bila universe_slice == "liquid_subuniverse" atau regime_flag memuat
+     LOW_LIQUIDITY/ILLIQUID/MICROCAP: tulis LOW_LIQUIDITY_CAVEAT dan
+     liquid_subuniverse beserta batas point-in-time-nya;
+   - bila sentiment_dual_nlp memiliki sinyal: tulis mdhugol neutral
+     compression (mean_p_neutral=0.9504) dan penggunaan s_hf_damped.
+5. Bila model_output null, ATAU metrik inti fundamentals_annual tidak tersedia
+   dan sinyal sentiment_dual_nlp juga tidak tersedia: paksa
+   stance="INSUFFICIENT_EVIDENCE", thesis_bullets=[], dan cited_keys tetap
+   non-kosong memakai path yang ada di INPUT (mis.
+   "model_output", "fundamentals_annual.missing_fields",
+   "sentiment_dual_nlp").
+6. Stance selain INSUFFICIENT_EVIDENCE wajib punya 1-3 thesis_bullets yang
+   sepenuhnya didukung INPUT. Pilih BUY_RESEARCH/HOLD/AVOID secara konservatif;
+   hasil ini riset read-only, bukan nasihat investasi, tanpa live order.
+7. provider="deepseek", fallback_used=false. Jangan pernah menulis API key.
 """
-
-
-def _load_json(path: Path) -> Optional[Dict[str, Any]]:
-    try:
-        if not path.is_file():
-            return None
-        payload = json.loads(path.read_text(encoding="utf-8"))
-        return payload if isinstance(payload, dict) else None
-    except (OSError, ValueError):
-        return None
-
-
-def _put_number(evidence: Dict[str, Any], key: str, value: Any) -> None:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        evidence[key] = value
-
-
-def _put_text(evidence: Dict[str, Any], key: str, value: Any) -> None:
-    if isinstance(value, str) and value.strip():
-        evidence[key] = value
-
-
-def build_grounded_evidence(
-    ablation_path: Optional[Path | str] = None,
-    model_card_path: Optional[Path | str] = None,
-    audit_path: Optional[Path | str] = None,
-) -> Dict[str, Any]:
-    """Build the evidence map from local JSON artifacts; missing files are skipped."""
-    ablation = _load_json(Path(ablation_path or DEFAULT_ABLATION_PATH))
-    model_card = _load_json(Path(model_card_path or DEFAULT_MODEL_CARD_PATH))
-    audit = _load_json(Path(audit_path or DEFAULT_AUDIT_PATH))
-
-    evidence: Dict[str, Any] = {}
-
-    if ablation:
-        config = ablation.get("config") or {}
-        _put_number(evidence, "config.n_folds", config.get("n_folds"))
-        _put_number(evidence, "config.rf_trees", config.get("rf_trees"))
-        _put_number(evidence, "config.lgbm_estimators", config.get("lgbm_estimators"))
-        _put_number(evidence, "config.seed", config.get("seed"))
-        _put_text(evidence, "config.freeze_cutoff", config.get("freeze_cutoff"))
-
-        data_info = ablation.get("data_info") or {}
-        _put_number(evidence, "data.rows", data_info.get("rows"))
-        _put_number(evidence, "data.tickers", data_info.get("tickers"))
-        _put_number(evidence, "data.sessions", data_info.get("sessions"))
-        _put_number(
-            evidence, "data.zero_volume_rows", data_info.get("zero_volume_rows")
-        )
-
-        pink = ablation.get("pink_sheet_gate") or {}
-        _put_number(
-            evidence,
-            "pink_sheet_gate.months_stale_vs_cutoff",
-            pink.get("months_stale_vs_cutoff"),
-        )
-        _put_number(
-            evidence, "pink_sheet_gate.gate_months", pink.get("gate_months")
-        )
-        dropped = pink.get("dropped_features")
-        if isinstance(dropped, list) and all(isinstance(item, str) for item in dropped):
-            evidence["pink_sheet_gate.dropped_features"] = list(dropped)
-        _put_number(
-            evidence,
-            "pink_sheet_gate.model_a_n_features",
-            pink.get("model_a_n_features"),
-        )
-        _put_number(
-            evidence,
-            "pink_sheet_gate.model_b_n_features",
-            pink.get("model_b_n_features"),
-        )
-
-        slices = ablation.get("slices") or {}
-        for slice_name in ("all_active", "liquid_subuniverse"):
-            _put_text(evidence, f"slice.{slice_name}.policy", slices.get(slice_name))
-
-        for result in ablation.get("results") or []:
-            if not isinstance(result, dict) or result.get("combo") != "B_LightGBM":
-                continue
-            for slice_name in ("all_active", "liquid_subuniverse"):
-                slice_data = (result.get("slices") or {}).get(slice_name) or {}
-                prefix = f"model_b_lightgbm.{slice_name}"
-                _put_number(
-                    evidence,
-                    f"{prefix}.rows",
-                    (slice_data.get("pooled_classification") or {}).get("rows"),
-                )
-                _put_number(
-                    evidence,
-                    f"{prefix}.cagr",
-                    (slice_data.get("portfolio") or {}).get("cagr"),
-                )
-                _put_number(
-                    evidence,
-                    f"{prefix}.sharpe",
-                    (slice_data.get("portfolio") or {}).get("sharpe"),
-                )
-                _put_number(
-                    evidence,
-                    f"{prefix}.rank_ic_mean",
-                    (slice_data.get("pooled_classification") or {}).get(
-                        "rank_ic_mean"
-                    ),
-                )
-            break
-
-        families = (ablation.get("shap_family_summary") or {}).get("families") or {}
-        for family_name, family_data in families.items():
-            if isinstance(family_data, dict):
-                _put_number(
-                    evidence,
-                    f"shap.family_share.{family_name}",
-                    family_data.get("share"),
-                )
-
-    if model_card:
-        model_id = str(model_card.get("model_id") or "")
-        if "mdhugol" in model_id.lower():
-            _put_number(
-                evidence, "mdhugol.mean_p_neutral", model_card.get("mean_p_neutral")
-            )
-            _put_number(
-                evidence, "mdhugol.median_s_hf", model_card.get("median_s_hf")
-            )
-            _put_number(
-                evidence,
-                "mdhugol.articles_scored",
-                model_card.get("articles_scored"),
-            )
-            _put_number(
-                evidence,
-                "mdhugol.mapped_articles",
-                model_card.get("mapped_articles"),
-            )
-            _put_number(
-                evidence,
-                "mdhugol.session_mapped_articles",
-                model_card.get("session_mapped_articles"),
-            )
-            _put_number(
-                evidence,
-                "mdhugol.damping_floor",
-                model_card.get("damping_floor"),
-            )
-            formulas = model_card.get("formulas") or {}
-            _put_text(
-                evidence,
-                "mdhugol.s_hf_damped_formula",
-                formulas.get("s_hf_damped"),
-            )
-
-    if audit:
-        _put_number(evidence, "audit.master_count", audit.get("master_count"))
-        _put_number(evidence, "audit.active_count", audit.get("active_count"))
-        _put_number(
-            evidence, "audit.master_only_count", audit.get("master_only_count")
-        )
-        zero_volume = audit.get("zero_volume") or {}
-        _put_number(
-            evidence, "audit.zero_volume_rows", zero_volume.get("zero")
-        )
-        _put_number(
-            evidence, "audit.zero_volume_pct", zero_volume.get("pct")
-        )
-        sma_null = audit.get("sma200_null") or {}
-        _put_number(
-            evidence, "audit.sma200_null_rows", sma_null.get("null")
-        )
-        _put_number(
-            evidence, "audit.sma200_null_pct", sma_null.get("pct")
-        )
-
-    return evidence
-
-
-def has_core_evidence(evidence: Dict[str, Any]) -> bool:
-    """Return True only when the required grounding keys are present and numeric."""
-    for key in CORE_EVIDENCE_KEYS:
-        value = evidence.get(key)
-        if not isinstance(value, (int, float)) or isinstance(value, bool):
-            return False
-    return True
-
-
-def _liquid_caveat(evidence: Dict[str, Any]) -> str:
-    liquid = evidence.get("model_b_lightgbm.liquid_subuniverse.cagr")
-    active = evidence.get("model_b_lightgbm.all_active.cagr")
-    liquid_sharpe = evidence.get("model_b_lightgbm.liquid_subuniverse.sharpe")
-    active_sharpe = evidence.get("model_b_lightgbm.all_active.sharpe")
-    text = (
-        "Caveat liquid_subuniverse: Model B LightGBM CAGR "
-        f"{liquid:.4f} vs all_active {active:.4f}"
-    )
-    if isinstance(liquid_sharpe, (int, float)) and isinstance(
-        active_sharpe, (int, float)
-    ):
-        text += f" (Sharpe {liquid_sharpe:.4f} vs {active_sharpe:.4f})"
-    text += (
-        "; slice point-in-time memakai close_t >= 100 IDR dan median traded "
-        "value 20 sesi >= 500.000.000 IDR, sehingga performa all_active tidak "
-        "boleh digeneralisasi."
-    )
-    return text
-
-
-def _mdhugol_caveat(evidence: Dict[str, Any]) -> str:
-    mean_neutral = evidence.get("mdhugol.mean_p_neutral")
-    median_s_hf = evidence.get("mdhugol.median_s_hf")
-    text = f"Caveat mdhugol neutral compression: mean_p_neutral={mean_neutral:.4f}"
-    if isinstance(median_s_hf, (int, float)):
-        text += f" (median_s_hf={median_s_hf:.6f})"
-    text += (
-        "; mayoritas headline dinilai netral sehingga s_hf mentah dekat nol. "
-        "Gunakan s_hf_damped=(p_pos-p_neg)/(1-p_neu+0.05) untuk mengurangi "
-        "kompresi netral."
-    )
-    return text
-
-
-def _has_liquid_pair(evidence: Dict[str, Any]) -> bool:
-    return all(
-        isinstance(evidence.get(key), (int, float))
-        and not isinstance(evidence.get(key), bool)
-        for key in (
-            "model_b_lightgbm.liquid_subuniverse.cagr",
-            "model_b_lightgbm.all_active.cagr",
-        )
-    )
-
-
-def required_caveats(evidence: Dict[str, Any]) -> List[str]:
-    caveats: List[str] = []
-    if _has_liquid_pair(evidence):
-        caveats.append(_liquid_caveat(evidence))
-    if isinstance(evidence.get("mdhugol.mean_p_neutral"), (int, float)):
-        caveats.append(_mdhugol_caveat(evidence))
-    caveats.append(
-        "Riset edukatif read-only; bukan nasihat investasi, tanpa target harga "
-        "nominal, dan tanpa live trading."
-    )
-    return caveats
-
-
-def _ensure_required_caveats(
-    caveats: List[str], evidence: Dict[str, Any], status: str
-) -> List[str]:
-    merged = list(caveats)
-    if status != OK_STATUS:
-        return merged
-    lowered = " ".join(merged).lower()
-    if _has_liquid_pair(evidence) and "liquid_subuniverse" not in lowered:
-        merged.append(_liquid_caveat(evidence))
-    if (
-        isinstance(evidence.get("mdhugol.mean_p_neutral"), (int, float))
-        and "mean_p_neutral" not in lowered
-    ):
-        merged.append(_mdhugol_caveat(evidence))
-    return merged
-
-
-def _insufficient_memo(
-    evidence: Dict[str, Any],
-    request: MemoRequest,
-    *,
-    fallback_used: bool,
-) -> AgentMemo:
-    missing = [key for key in CORE_EVIDENCE_KEYS if key not in evidence]
-    caveats = [
-        "INSUFFICIENT_EVIDENCE: artefak grounding inti tidak lengkap atau data "
-        "yang diminta tidak tersedia; tidak ada klaim yang dibuat."
-    ]
-    if missing:
-        caveats.append(f"Key bukti inti yang hilang: {', '.join(missing)}.")
-    if request.ticker:
-        caveats.append(
-            f"Ticker {request.ticker} disebut sebagai konteks; tidak ada bukti "
-            "ticker-spesifik dalam artefak grounding."
-        )
-    caveats.append(
-        "Riset edukatif read-only; bukan nasihat investasi, tanpa target harga "
-        "nominal, dan tanpa live trading."
-    )
-    return AgentMemo(
-        status=INSUFFICIENT_EVIDENCE,
-        no_price_target=True,
-        fallback_used=fallback_used,
-        ticker=request.ticker,
-        question=request.question,
-        evidence=evidence,
-        claims=[],
-        caveats=caveats,
-    )
-
-
-def _add_claim(
-    claims: List[MemoClaim],
-    evidence: Dict[str, Any],
-    text: str,
-    cited_keys: List[str],
-) -> None:
-    if all(key in evidence for key in cited_keys):
-        claims.append(MemoClaim(text=text, cited_keys=cited_keys))
-
-
-def build_deterministic_memo(
-    evidence: Dict[str, Any], request: MemoRequest
-) -> AgentMemo:
-    """Build an offline memo citing only keys present in ``evidence``."""
-    if not has_core_evidence(evidence):
-        return _insufficient_memo(evidence, request, fallback_used=True)
-
-    claims: List[MemoClaim] = []
-
-    liquid_cagr = evidence["model_b_lightgbm.liquid_subuniverse.cagr"]
-    active_cagr = evidence["model_b_lightgbm.all_active.cagr"]
-    liquid_sharpe = evidence.get("model_b_lightgbm.liquid_subuniverse.sharpe")
-    active_sharpe = evidence.get("model_b_lightgbm.all_active.sharpe")
-    liquid_keys = [
-        "model_b_lightgbm.liquid_subuniverse.cagr",
-        "model_b_lightgbm.all_active.cagr",
-        "model_b_lightgbm.liquid_subuniverse.sharpe",
-        "model_b_lightgbm.all_active.sharpe",
-    ]
-    liquid_text = (
-        "Model B LightGBM: all_active CAGR "
-        f"{active_cagr:.4f}"
-    )
-    if isinstance(active_sharpe, (int, float)):
-        liquid_text += f"/Sharpe {active_sharpe:.4f}"
-    liquid_text += f" vs liquid_subuniverse CAGR {liquid_cagr:.4f}"
-    if isinstance(liquid_sharpe, (int, float)):
-        liquid_text += f"/Sharpe {liquid_sharpe:.4f}"
-    liquid_text += (
-        "; performa all_active tidak terkonfirmasi pada slice likuid "
-        "point-in-time."
-    )
-    _add_claim(claims, evidence, liquid_text, liquid_keys)
-
-    mean_neutral = evidence["mdhugol.mean_p_neutral"]
-    median_s_hf = evidence.get("mdhugol.median_s_hf")
-    mdhugol_keys = ["mdhugol.mean_p_neutral", "mdhugol.median_s_hf"]
-    mdhugol_text = f"Skor sentimen mdhugol terkompresi netral: mean_p_neutral={mean_neutral:.4f}"
-    if isinstance(median_s_hf, (int, float)):
-        mdhugol_text += f" dan median_s_hf={median_s_hf:.6f}"
-    mdhugol_text += "; skor s_hf_damped dipakai untuk mengurangi kompresi netral."
-    _add_claim(claims, evidence, mdhugol_text, mdhugol_keys)
-
-    dropped = evidence.get("pink_sheet_gate.dropped_features")
-    months = evidence.get("pink_sheet_gate.months_stale_vs_cutoff")
-    gate = evidence.get("pink_sheet_gate.gate_months")
-    if isinstance(dropped, list) and isinstance(months, (int, float)):
-        pink_text = (
-            f"Gate Pink Sheet membekukan {len(dropped)} fitur makro "
-            f"({', '.join(dropped)}) karena months_stale_vs_cutoff={months}"
-        )
-        if isinstance(gate, (int, float)):
-            pink_text += f" melewati ambang {gate} bulan"
-        pink_text += "."
-        _add_claim(
-            claims,
-            evidence,
-            pink_text,
-            [
-                "pink_sheet_gate.dropped_features",
-                "pink_sheet_gate.months_stale_vs_cutoff",
-                "pink_sheet_gate.gate_months",
-            ],
-        )
-
-    n_folds = evidence.get("config.n_folds")
-    rf_trees = evidence.get("config.rf_trees")
-    if isinstance(n_folds, (int, float)) and isinstance(rf_trees, (int, float)):
-        _add_claim(
-            claims,
-            evidence,
-            "Konfigurasi walk-forward memakai "
-            f"{int(n_folds)} fold dan {int(rf_trees)} pohon Random Forest "
-            "untuk stabilitas memori environment.",
-            ["config.n_folds", "config.rf_trees"],
-        )
-
-    technical = evidence.get("shap.family_share.Technical")
-    macro = evidence.get("shap.family_share.Macro")
-    fundamentals = evidence.get("shap.family_share.Fundamentals_5Pillar")
-    if all(isinstance(v, (int, float)) for v in (technical, macro, fundamentals)):
-        _add_claim(
-            claims,
-            evidence,
-            "Kontribusi SHAP keluarga fitur: "
-            f"Technical {technical:.1%}, Macro {macro:.1%}, "
-            f"Fundamentals_5Pillar {fundamentals:.1%}.",
-            [
-                "shap.family_share.Technical",
-                "shap.family_share.Macro",
-                "shap.family_share.Fundamentals_5Pillar",
-            ],
-        )
-
-    null_rows = evidence.get("audit.sma200_null_rows")
-    null_pct = evidence.get("audit.sma200_null_pct")
-    zero_rows = evidence.get("audit.zero_volume_rows")
-    zero_pct = evidence.get("audit.zero_volume_pct")
-    if all(
-        isinstance(v, (int, float))
-        for v in (null_rows, null_pct, zero_rows, zero_pct)
-    ):
-        _add_claim(
-            claims,
-            evidence,
-            f"Data quality universe: zero volume {zero_rows:,} baris "
-            f"({zero_pct:.2f}%) dan sma_200 NULL/missing {null_rows:,} baris "
-            f"({null_pct:.2f}%).",
-            [
-                "audit.zero_volume_rows",
-                "audit.zero_volume_pct",
-                "audit.sma200_null_rows",
-                "audit.sma200_null_pct",
-            ],
-        )
-
-    caveats = required_caveats(evidence)
-    if request.ticker:
-        caveats.append(
-            f"Ticker {request.ticker} disebut sebagai konteks; bukti grounding "
-            "bersifat agregat dan tidak ada klaim ticker-spesifik."
-        )
-
-    return AgentMemo(
-        status=OK_STATUS,
-        no_price_target=True,
-        fallback_used=True,
-        ticker=request.ticker,
-        question=request.question,
-        evidence=evidence,
-        claims=claims,
-        caveats=caveats,
-    )
 
 
 def _strip_json_fence(text: str) -> str:
@@ -519,28 +116,379 @@ def _strip_json_fence(text: str) -> str:
     return "\n".join(lines).strip()
 
 
+def _fmt(value: Any, spec: str = ".4f") -> str:
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return str(value)
+    if math.isnan(number) or math.isinf(number):
+        return "unavailable"
+    return format(number, spec)
+
+
+def _deterministic_stance(request: AgentMemoRequest) -> str:
+    if requires_insufficient_evidence(request):
+        return INSUFFICIENT_EVIDENCE
+    model = request.model_output
+    assert model is not None
+    fundamentals = request.fundamentals_annual
+    roe = fundamentals.roe if fundamentals is not None else None
+    sentiment = request.sentiment_dual_nlp
+    s_hf_damped = sentiment.s_hf_damped if sentiment is not None else None
+
+    positive_model = (
+        model.prob_outperform_5d is not None
+        and model.expected_excess_return_5d is not None
+        and model.prob_outperform_5d > 0.5
+        and model.expected_excess_return_5d > 0.0
+    )
+    negative_signal = (
+        (model.expected_excess_return_5d is not None
+         and model.expected_excess_return_5d < 0.0)
+        or (model.prob_outperform_5d is not None
+            and model.prob_outperform_5d < 0.4)
+        or (roe is not None and roe < 0.0)
+        or (s_hf_damped is not None and s_hf_damped < -0.5)
+    )
+    if (
+        positive_model
+        and (roe is None or roe > 0.0)
+        and not (s_hf_damped is not None and s_hf_damped < -0.5)
+    ):
+        return "BUY_RESEARCH"
+    if negative_signal:
+        return "AVOID"
+    return "HOLD"
+
+
+def _build_thesis_bullets(
+    request: AgentMemoRequest,
+) -> Tuple[List[str], List[str]]:
+    payload = request.model_dump(mode="json")
+    bullets: List[str] = []
+    cited: List[str] = []
+
+    def add_bullet(text: str, keys: List[str]) -> None:
+        valid_keys = [
+            key
+            for key in keys
+            if key and payload_path_exists(payload, key)
+        ]
+        if valid_keys and len(bullets) < 3:
+            bullets.append(text)
+            cited.extend(valid_keys)
+
+    fundamentals = request.fundamentals_annual
+    if fundamentals is not None and has_fundamentals_available(request):
+        parts: List[str] = []
+        keys: List[str] = []
+        if fundamentals.period_end is not None:
+            parts.append(f"period_end={fundamentals.period_end.isoformat()}")
+            keys.append("fundamentals_annual.period_end")
+        if fundamentals.effective_date is not None:
+            parts.append(
+                f"effective_date={fundamentals.effective_date.isoformat()}"
+            )
+            keys.append("fundamentals_annual.effective_date")
+        for field, spec in (
+            ("fcff", ".4e"),
+            ("roe", ".4f"),
+            ("debt_to_equity", ".4f"),
+            ("interest_coverage", ".4f"),
+        ):
+            value = getattr(fundamentals, field)
+            if value is not None:
+                parts.append(f"{field}={_fmt(value, spec)}")
+                keys.append(f"fundamentals_annual.{field}")
+        if fundamentals.missing_fields:
+            parts.append(
+                "missing_fields=" + ",".join(fundamentals.missing_fields)
+            )
+            keys.append("fundamentals_annual.missing_fields")
+        add_bullet(
+            f"Fundamental tahunan {request.ticker}: " + "; ".join(parts) + ".",
+            keys,
+        )
+
+    model = request.model_output
+    if model is not None:
+        parts = [f"model_name={model.model_name}"]
+        keys = ["model_output.model_name"]
+        if model.rank_ic_context is not None:
+            rank = (
+                _fmt(model.rank_ic_context, ".4f")
+                if isinstance(model.rank_ic_context, (int, float))
+                else str(model.rank_ic_context)
+            )
+            parts.append(f"rank_ic_context={rank}")
+            keys.append("model_output.rank_ic_context")
+        if model.prob_outperform_5d is not None:
+            parts.append(
+                f"prob_outperform_5d={_fmt(model.prob_outperform_5d, '.4f')}"
+            )
+            keys.append("model_output.prob_outperform_5d")
+        if model.expected_excess_return_5d is not None:
+            parts.append(
+                "expected_excess_return_5d="
+                f"{_fmt(model.expected_excess_return_5d, '.4f')}"
+            )
+            keys.append("model_output.expected_excess_return_5d")
+        if (
+            model.prob_outperform_5d is None
+            and model.expected_excess_return_5d is None
+        ):
+            parts.append(
+                "prob_outperform_5d/expected_excess_return_5d tidak tersedia "
+                "di artefak agregat"
+            )
+            keys.extend(
+                [
+                    "model_output.prob_outperform_5d",
+                    "model_output.expected_excess_return_5d",
+                ]
+            )
+        if model.regime_flag is not None:
+            parts.append(f"regime_flag={model.regime_flag}")
+            keys.append("model_output.regime_flag")
+        shap = request.shap_summary
+        if shap is not None:
+            if shap.family_shares:
+                parts.append(
+                    "SHAP_families="
+                    + ",".join(
+                        f"{name}:{_fmt(share, '.4f')}"
+                        for name, share in shap.family_shares.items()
+                    )
+                )
+                keys.extend(
+                    f"shap_summary.family_shares.{name}"
+                    for name in shap.family_shares
+                )
+            if shap.top_features:
+                parts.append(
+                    "top_features=" + ",".join(shap.top_features)
+                )
+                keys.append("shap_summary.top_features")
+        add_bullet(
+            f"Konteks model {request.ticker}: " + "; ".join(parts) + ".",
+            keys,
+        )
+
+    sentiment = request.sentiment_dual_nlp
+    if sentiment is not None:
+        if has_sentiment_signals(request):
+            parts = []
+            keys = []
+            for field, spec in (
+                ("s_lexicon", ".4f"),
+                ("s_hf", ".6f"),
+                ("s_hf_damped", ".6f"),
+                ("nlp_divergence", ".6f"),
+                ("nlp_divergence_damped", ".6f"),
+            ):
+                value = getattr(sentiment, field)
+                if value is not None:
+                    parts.append(f"{field}={_fmt(value, spec)}")
+                    keys.append(f"sentiment_dual_nlp.{field}")
+            parts.append(
+                "pending_future_session_count="
+                f"{sentiment.pending_future_session_count}"
+            )
+            keys.append("sentiment_dual_nlp.pending_future_session_count")
+            if sentiment.mean_p_neutral_warning is not None:
+                parts.append(
+                    "mean_p_neutral_warning="
+                    f"{_fmt(sentiment.mean_p_neutral_warning, '.4f')}"
+                )
+                keys.append("sentiment_dual_nlp.mean_p_neutral_warning")
+            add_bullet(
+                f"Dual-NLP {request.ticker}: " + "; ".join(parts) + ".",
+                keys,
+            )
+        elif sentiment.pending_future_session_count > 0:
+            pending_count = sentiment.pending_future_session_count
+            add_bullet(
+                f"Dual-NLP {request.ticker}: 0 active sentiment rows "
+                "(non-pending, session_date <= "
+                f"{request.as_of_date.isoformat()}); {pending_count} "
+                "post-cutoff article(s) held in "
+                f"pending_future_session_count={pending_count}; "
+                "skor sentimen aktif tidak tersedia.",
+                ["sentiment_dual_nlp.pending_future_session_count"],
+            )
+
+    return bullets[:3], list(dict.fromkeys(cited))
+
+
+def _insufficient_reasons(request: AgentMemoRequest) -> List[str]:
+    reasons: List[str] = []
+    if request.model_output is None:
+        reasons.append("model_output absen")
+    if not has_fundamentals_available(request):
+        fundamentals = request.fundamentals_annual
+        missing = (
+            ",".join(fundamentals.missing_fields)
+            if fundamentals is not None and fundamentals.missing_fields
+            else ",".join(CORE_FUNDAMENTAL_FIELDS)
+        )
+        reasons.append(
+            "metrik inti fundamentals_annual tidak tersedia "
+            f"(missing_fields={missing})"
+        )
+    if not has_sentiment_signals(request):
+        reasons.append("sinyal sentiment_dual_nlp tidak tersedia")
+    return reasons
+
+
+def _build_key_risks(request: AgentMemoRequest, forced: bool) -> List[str]:
+    risks: List[str] = []
+    if forced:
+        reasons = _insufficient_reasons(request)
+        risks.append(
+            "INSUFFICIENT_EVIDENCE: " + "; ".join(reasons) + "; tidak ada "
+            "tesis yang dibuat."
+        )
+
+    if requires_low_liquidity_caveat(request):
+        metrics = _AUDITED_LIQUID_SLICE_METRICS
+        risks.append(
+            "LOW_LIQUIDITY_CAVEAT: konteks liquid_subuniverse atau regime "
+            "LOW_LIQUIDITY_MICROCAP memakai filter point-in-time close_t >= "
+            "100 IDR dan median traded value 20 sesi >= 500,000,000 IDR; "
+            "metrik audited Model B LightGBM: liquid_subuniverse CAGR "
+            f"{_fmt(metrics['liquid_cagr'], '.4f')} vs all_active "
+            f"{_fmt(metrics['all_active_cagr'], '.4f')}, Sharpe "
+            f"{_fmt(metrics['liquid_sharpe'], '.4f')} vs "
+            f"{_fmt(metrics['all_active_sharpe'], '.4f')}; hasil all_active "
+            "tidak boleh digeneralisasi ke microcap/illikuid."
+        )
+
+    if requires_mdhugol_caveat(request):
+        sentiment = request.sentiment_dual_nlp
+        warning = (
+            sentiment.mean_p_neutral_warning
+            if sentiment is not None
+            and sentiment.mean_p_neutral_warning is not None
+            else 0.950413
+        )
+        risks.append(
+            "mdhugol neutral compression: mean_p_neutral="
+            f"{_fmt(warning, '.4f')}; mayoritas headline dinilai netral "
+            "sehingga skor s_hf mentah dekat nol dan wajib dibaca bersama "
+            "s_hf_damped."
+        )
+
+    risks.append(
+        "Survivorship bias: universe 917 ticker aktif tidak memuat 64 saham "
+        "delisted (master-only); hasil tidak mewakili universe penuh."
+    )
+
+    constraints = request.constraints
+    fees = constraints.idx_fees_bps
+    risks.append(
+        "Batasan eksekusi: riset read-only tanpa live order; asumsi biaya IDX "
+        f"buy {fees.buy} bps / sell {fees.sell} bps dan lot {constraints.lot_size}, "
+        "tanpa jaminan return."
+    )
+    return risks
+
+
+def _insufficient_cited_keys(request: AgentMemoRequest) -> List[str]:
+    payload = request.model_dump(mode="json")
+    candidates: List[str] = []
+    if request.model_output is None:
+        candidates.append("model_output")
+    fundamentals = request.fundamentals_annual
+    if fundamentals is None:
+        candidates.append("fundamentals_annual")
+    elif not has_fundamentals_available(request):
+        if fundamentals.missing_fields:
+            candidates.append("fundamentals_annual.missing_fields")
+        else:
+            candidates.append("fundamentals_annual")
+    if request.sentiment_dual_nlp is None:
+        candidates.append("sentiment_dual_nlp")
+    elif not has_sentiment_signals(request):
+        candidates.append("sentiment_dual_nlp")
+    if not candidates:
+        candidates = ["ticker"]
+    valid = [
+        key for key in candidates if payload_path_exists(payload, key)
+    ]
+    return list(dict.fromkeys(valid)) or ["ticker"]
+
+
+def build_deterministic_memo(request: AgentMemoRequest) -> AgentMemoResponse:
+    """Build a deterministic, grounded memo from request evidence only."""
+    forced = requires_insufficient_evidence(request)
+    constraints = request.constraints
+    if forced:
+        bullets: List[str] = []
+        cited = _insufficient_cited_keys(request)
+    else:
+        bullets, cited = _build_thesis_bullets(request)
+        cited = list(
+            dict.fromkeys(
+                [
+                    *cited,
+                    "constraints.idx_fees_bps.buy",
+                    "constraints.idx_fees_bps.sell",
+                    "constraints.lot_size",
+                ]
+            )
+        )
+        if not bullets:
+            # Model output exists but may contain no formatted fields; still
+            # ground a conservative HOLD on the model object itself.
+            bullets = [
+                f"Konteks model {request.ticker}: model_output tersedia "
+                f"({request.model_output.model_name if request.model_output else 'unavailable'})."
+            ]
+            cited.append("model_output.model_name")
+
+    memo = AgentMemoResponse(
+        ticker=request.ticker,
+        as_of_date=request.as_of_date,
+        stance=_deterministic_stance(request),
+        thesis_bullets=bullets,
+        key_risks=_build_key_risks(request, forced),
+        cited_keys=cited,
+        provider="deterministic_fallback",
+        fallback_used=True,
+    )
+    return validate_memo_against_request(request, memo)
+
+
+def _deepseek_endpoint() -> Tuple[str, str]:
+    base_url = (
+        os.environ.get(BASE_URL_ENV) or DEFAULT_BASE_URL
+    ).strip().rstrip("/")
+    if base_url.endswith("/chat/completions"):
+        endpoint = base_url
+    else:
+        endpoint = f"{base_url}/chat/completions"
+    model = (os.environ.get(MODEL_ENV) or DEFAULT_MODEL).strip()
+    return endpoint, model
+
+
 def _call_deepseek(
-    request: MemoRequest,
-    evidence: Dict[str, Any],
+    request: AgentMemoRequest,
     api_key: str,
     *,
     http_client: Optional[Any] = None,
-    model: str = DEEPSEEK_MODEL,
-    endpoint: str = DEEPSEEK_API_URL,
     timeout: float = 30.0,
 ) -> Dict[str, Any]:
-    user_payload = {
-        "question": request.question,
-        "ticker": request.ticker,
-        "evidence": evidence,
-    }
+    endpoint, model = _deepseek_endpoint()
     payload = {
         "model": model,
         "messages": [
             {"role": "system", "content": SYSTEM_PROMPT},
             {
                 "role": "user",
-                "content": json.dumps(user_payload, ensure_ascii=False),
+                "content": json.dumps(
+                    request.model_dump(mode="json"),
+                    ensure_ascii=False,
+                ),
             },
         ],
         "response_format": {"type": "json_object"},
@@ -566,106 +514,372 @@ def _call_deepseek(
     return parsed
 
 
-def _memo_from_llm(
-    raw: Dict[str, Any],
-    request: MemoRequest,
-    evidence: Dict[str, Any],
-) -> AgentMemo:
-    status = raw.get("status", OK_STATUS)
-    caveats = raw.get("caveats", [])
-    if not isinstance(caveats, list) or not all(
-        isinstance(item, str) for item in caveats
-    ):
-        raise ValueError("LLM caveats must be a list of strings")
-    memo = AgentMemo(
-        status=status,
-        no_price_target=True,
-        fallback_used=False,
-        ticker=request.ticker,
-        question=request.question,
-        evidence=evidence,
-        claims=raw.get("claims", []),
-        caveats=caveats,
-    )
-    merged = _ensure_required_caveats(memo.caveats, evidence, memo.status)
-    if merged != memo.caveats:
-        memo = memo.model_copy(update={"caveats": merged})
-    return memo
+def _validate_llm_payload(
+    raw: Dict[str, Any], request: AgentMemoRequest
+) -> AgentMemoResponse:
+    candidate = dict(raw)
+    candidate.setdefault("ticker", request.ticker)
+    candidate.setdefault("as_of_date", request.as_of_date.isoformat())
+    candidate["provider"] = "deepseek"
+    candidate["fallback_used"] = False
+    if candidate.get("disclaimer") is None:
+        candidate.pop("disclaimer", None)
+    memo = AgentMemoResponse.model_validate(candidate)
+    return validate_memo_against_request(request, memo)
 
 
 def generate_memo(
-    request: MemoRequest,
+    request: AgentMemoRequest,
     *,
-    evidence: Optional[Dict[str, Any]] = None,
     http_client: Optional[Any] = None,
-    model: str = DEEPSEEK_MODEL,
-    endpoint: str = DEEPSEEK_API_URL,
+    force_dry_run: bool = False,
     timeout: float = 30.0,
-) -> AgentMemo:
-    """Generate a grounded memo, falling back offline on missing key or errors."""
-    ground = evidence if evidence is not None else build_grounded_evidence()
-
-    if not has_core_evidence(ground):
-        return _insufficient_memo(ground, request, fallback_used=True)
-
-    if request.dry_run:
-        return build_deterministic_memo(ground, request)
-
-    api_key = os.getenv(API_KEY_ENV)
-    if not api_key or not api_key.strip():
-        logger.info("DeepSeek API key absent; using offline deterministic memo.")
-        return build_deterministic_memo(ground, request)
+) -> AgentMemoResponse:
+    """Generate a grounded memo with deterministic fallback on any failure."""
+    api_key = os.environ.get(API_KEY_ENV)
+    if force_dry_run or not api_key or not api_key.strip():
+        if not force_dry_run:
+            logger.info(
+                "DeepSeek API key absent; using deterministic fallback."
+            )
+        return build_deterministic_memo(request)
 
     try:
         raw = _call_deepseek(
             request,
-            ground,
             api_key.strip(),
             http_client=http_client,
-            model=model,
-            endpoint=endpoint,
             timeout=timeout,
         )
-        return _memo_from_llm(raw, request, ground)
-    except Exception as exc:  # noqa: BLE001 - fallback must cover any provider fault
+        return _validate_llm_payload(raw, request)
+    except Exception as exc:  # noqa: BLE001 - provider faults always fallback
         logger.warning(
-            "DeepSeek memo failed (%s); using offline deterministic fallback.",
+            "DeepSeek memo failed (%s); using deterministic fallback.",
             type(exc).__name__,
         )
-        return build_deterministic_memo(ground, request)
+        return build_deterministic_memo(request)
+
+
+# ---------------------------------------------------------------------------
+# Showcase request builders from local frozen artifacts (read-only)
+# ---------------------------------------------------------------------------
+
+def _load_json(path: Path) -> Dict[str, Any]:
+    try:
+        if not path.is_file():
+            return {}
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        return payload if isinstance(payload, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _resolve_base_dataset_path(data_root: Path) -> Path:
+    active = _load_json(data_root / "active.json")
+    generation = active.get("generation")
+    if isinstance(generation, str) and generation.strip():
+        candidate = data_root / generation / "base_dataset.parquet"
+        if candidate.is_file():
+            return candidate
+    fallback = (
+        data_root
+        / "generations"
+        / "task125_universe_20261204"
+        / "base_dataset.parquet"
+    )
+    if fallback.is_file():
+        return fallback
+    raise FileNotFoundError(
+        f"Base dataset tidak ditemukan di bawah {data_root}"
+    )
+
+
+def _opt_float(pd: Any, value: Any) -> Optional[float]:
+    if value is None:
+        return None
+    try:
+        if pd.isna(value):
+            return None
+    except (TypeError, ValueError):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if math.isnan(number) or math.isinf(number):
+        return None
+    return number
+
+
+def build_request_from_artifacts(
+    ticker: str,
+    data_root: Optional[Path | str] = None,
+    as_of_date: Optional[date | str] = None,
+) -> AgentMemoRequest:
+    """Build an ``AgentMemoRequest`` for one ticker from local artifacts."""
+    import pandas as pd
+
+    symbol = ticker.strip().upper()
+    root = Path(data_root) if data_root is not None else DEFAULT_DATA_ROOT
+    base_path = _resolve_base_dataset_path(root)
+    base = pd.read_parquet(
+        base_path, columns=["ticker", "trading_date", "close", "volume"]
+    )
+    base["trading_date"] = pd.to_datetime(base["trading_date"]).dt.date
+    base = base[base["trading_date"] <= MAX_AS_OF_DATE]
+    if base.empty:
+        raise ValueError("Base dataset tidak memuat sesi <= 2026-12-04")
+
+    if as_of_date is None:
+        as_of = max(base["trading_date"])
+    elif isinstance(as_of_date, date):
+        as_of = as_of_date
+    else:
+        as_of = date.fromisoformat(str(as_of_date))
+    if as_of > MAX_AS_OF_DATE:
+        raise ValueError("as_of_date harus <= 2026-12-04")
+    if as_of > max(base["trading_date"]):
+        as_of = max(base["trading_date"])
+
+    history = base[
+        (base["ticker"] == symbol) & (base["trading_date"] <= as_of)
+    ].sort_values("trading_date")
+    if history.empty:
+        raise ValueError(f"Ticker {symbol} tidak ada di dataset lokal")
+
+    last = history.iloc[-1]
+    tail = history.tail(20)
+    traded_value = tail["close"].astype(float) * tail["volume"].astype(float)
+    median_20 = float(traded_value.median())
+    close_t = float(last["close"])
+    in_liquid = (
+        close_t >= _LIQUID_MIN_CLOSE_IDR
+        and median_20 >= _LIQUID_MIN_MEDIAN_TRADED_VALUE_IDR
+    )
+    universe_slice = "liquid_subuniverse" if in_liquid else "all_active"
+    regime_flag = (
+        "LIQUID_SUBUNIVERSE" if in_liquid else "LOW_LIQUIDITY_MICROCAP"
+    )
+
+    ablation = _load_json(
+        root / "models" / "lgbm_v1" / "ablation_metrics.json"
+    )
+    rank_ic: Optional[float] = None
+    for result in ablation.get("results") or []:
+        if not isinstance(result, dict) or result.get("combo") != "B_LightGBM":
+            continue
+        slice_data = (result.get("slices") or {}).get(universe_slice) or {}
+        value = (slice_data.get("pooled_classification") or {}).get(
+            "rank_ic_mean"
+        )
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            rank_ic = float(value)
+        break
+    model_output = ModelOutput(
+        model_name="B_LightGBM",
+        prob_outperform_5d=None,
+        expected_excess_return_5d=None,
+        rank_ic_context=rank_ic,
+        regime_flag=regime_flag,
+    )
+
+    shap_data = ablation.get("shap_family_summary") or {}
+    families = shap_data.get("families") or {}
+    family_shares = {
+        str(name): float(item.get("share"))
+        for name, item in families.items()
+        if isinstance(item, dict)
+        and isinstance(item.get("share"), (int, float))
+    }
+    top_features = [
+        str(item.get("feature"))
+        for item in shap_data.get("top5_fundamental_features") or []
+        if isinstance(item, dict) and item.get("feature")
+    ][:5]
+    shap_summary = (
+        ShapSummary(
+            family_shares=family_shares,
+            top_features=top_features,
+        )
+        if family_shares or top_features
+        else None
+    )
+
+    fundamentals_path = root / "fundamentals" / "fundamental_features.parquet"
+    fundamentals: Optional[FundamentalsAnnual] = None
+    if fundamentals_path.is_file():
+        fundamentals_df = pd.read_parquet(
+            fundamentals_path,
+            columns=[
+                "ticker",
+                "period_type",
+                "period_end_date",
+                "effective_date",
+                *CORE_FUNDAMENTAL_FIELDS,
+            ],
+        )
+        annual = fundamentals_df[
+            (fundamentals_df["ticker"] == symbol)
+            & (fundamentals_df["period_type"] == "annual")
+        ].copy()
+        annual["period_end_date"] = pd.to_datetime(
+            annual["period_end_date"], errors="coerce"
+        )
+        annual["effective_date"] = pd.to_datetime(
+            annual["effective_date"], errors="coerce"
+        )
+        annual = annual[
+            annual["effective_date"].notna()
+            & (annual["effective_date"].dt.date <= as_of)
+        ]
+        if not annual.empty:
+            annual = annual.sort_values(
+                ["effective_date", "period_end_date"]
+            )
+            row = annual.iloc[-1]
+            period_end_ts = row["period_end_date"]
+            effective_ts = row["effective_date"]
+            values = {
+                field: _opt_float(pd, row.get(field))
+                for field in CORE_FUNDAMENTAL_FIELDS
+            }
+            fundamentals = FundamentalsAnnual(
+                period_end=(
+                    period_end_ts.date()
+                    if pd.notna(period_end_ts)
+                    else None
+                ),
+                effective_date=effective_ts.date(),
+                fcff=values["fcff"],
+                roe=values["roe"],
+                debt_to_equity=values["debt_to_equity"],
+                interest_coverage=values["interest_coverage"],
+                missing_fields=[
+                    field
+                    for field in CORE_FUNDAMENTAL_FIELDS
+                    if values[field] is None
+                ],
+            )
+    if fundamentals is None:
+        fundamentals = FundamentalsAnnual(
+            missing_fields=list(CORE_FUNDAMENTAL_FIELDS)
+        )
+
+    model_card = _load_json(root / "sentiment" / "hf_model_card.json")
+    sentiment: Optional[SentimentDualNlp] = None
+    sentiment_path = root / "sentiment" / "dual_nlp_scores.parquet"
+    if sentiment_path.is_file():
+        scores = pd.read_parquet(sentiment_path)
+        rows = scores[scores["ticker"] == symbol].copy()
+        if not rows.empty:
+            rows["_published_at"] = pd.to_datetime(
+                rows["published_at"], errors="coerce", utc=True
+            )
+            status = (
+                rows["session_mapping_status"].astype(str).str.upper()
+            )
+            session_dates = pd.to_datetime(
+                rows["session_date"], errors="coerce"
+            )
+            after_cutoff = session_dates.dt.normalize() > pd.Timestamp(
+                as_of
+            )
+            pending_mask = (
+                status.str.startswith("PENDING")
+                | session_dates.isna()
+                | after_cutoff.fillna(False)
+            )
+            pending = int(pending_mask.sum())
+            active_rows = rows[~pending_mask].sort_values(
+                "_published_at"
+            )
+            values: Dict[str, Optional[float]] = {
+                field: None
+                for field in (
+                    "s_lexicon",
+                    "s_hf",
+                    "s_hf_damped",
+                    "nlp_divergence",
+                    "nlp_divergence_damped",
+                )
+            }
+            if not active_rows.empty:
+                row = active_rows.iloc[-1]
+                values = {
+                    field: _opt_float(pd, row.get(field))
+                    for field in values
+                }
+            mean_warning = None
+            if "mdhugol" in str(model_card.get("model_id", "")).lower():
+                mean_warning = _opt_float(
+                    pd, model_card.get("mean_p_neutral")
+                )
+            if pending > 0 or any(
+                value is not None for value in values.values()
+            ):
+                sentiment = SentimentDualNlp(
+                    s_lexicon=values["s_lexicon"],
+                    s_hf=values["s_hf"],
+                    s_hf_damped=values["s_hf_damped"],
+                    nlp_divergence=values["nlp_divergence"],
+                    nlp_divergence_damped=values[
+                        "nlp_divergence_damped"
+                    ],
+                    mean_p_neutral_warning=mean_warning,
+                    pending_future_session_count=pending,
+                )
+
+    return AgentMemoRequest(
+        ticker=symbol,
+        as_of_date=as_of,
+        universe_slice=universe_slice,
+        model_output=model_output,
+        shap_summary=shap_summary,
+        fundamentals_annual=fundamentals,
+        sentiment_dual_nlp=sentiment,
+        constraints=MemoConstraints(),
+    )
+
+
+def build_showcase_requests(
+    data_root: Optional[Path | str] = None,
+) -> List[AgentMemoRequest]:
+    """Build the three offline showcase payloads from local artifacts."""
+    return [
+        build_request_from_artifacts(ticker, data_root=data_root)
+        for ticker in SHOWCASE_TICKERS
+    ]
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Generate a grounded FinSentiMind research memo."
+        description=(
+            "Generate grounded FinSentiMind research memos for the 3 showcase "
+            "cases from local frozen artifacts."
+        )
     )
     parser.add_argument(
         "--dry-run",
         action="store_true",
-        help="Offline deterministic memo; never calls DeepSeek.",
+        help="Force deterministic offline fallback; never calls DeepSeek.",
     )
-    parser.add_argument("--question", default=DEFAULT_QUESTION)
-    parser.add_argument("--ticker", default=None)
-    parser.add_argument("--ablation", type=Path, default=DEFAULT_ABLATION_PATH)
-    parser.add_argument("--model-card", type=Path, default=DEFAULT_MODEL_CARD_PATH)
-    parser.add_argument("--audit", type=Path, default=DEFAULT_AUDIT_PATH)
+    parser.add_argument(
+        "--data-root",
+        type=Path,
+        default=DEFAULT_DATA_ROOT,
+        help="Root directory for local research artifacts.",
+    )
     return parser
 
 
 def main(argv: Optional[List[str]] = None) -> int:
     args = build_parser().parse_args(argv)
-    request = MemoRequest(
-        question=args.question,
-        ticker=args.ticker,
-        dry_run=args.dry_run,
-    )
-    evidence = build_grounded_evidence(
-        ablation_path=args.ablation,
-        model_card_path=args.model_card,
-        audit_path=args.audit,
-    )
-    memo = generate_memo(request, evidence=evidence)
-    print(json.dumps(memo.model_dump(mode="json"), ensure_ascii=False, indent=2))
+    requests = build_showcase_requests(data_root=args.data_root)
+    summaries: List[Dict[str, Any]] = []
+    for request in requests:
+        memo = generate_memo(request, force_dry_run=args.dry_run)
+        summaries.append(memo.model_dump(mode="json"))
+    print(json.dumps(summaries, ensure_ascii=False, indent=2))
     return 0
 
 

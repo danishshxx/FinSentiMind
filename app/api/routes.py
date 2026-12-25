@@ -8,7 +8,7 @@ from typing import List, Optional
 
 from fastapi import APIRouter, HTTPException, Query, Request
 
-from app.schemas.agent_memo import AgentMemo, MemoRequest
+from app.schemas.agent_memo import AgentMemoRequest, AgentMemoResponse
 from ml.agent.deepseek_memo import generate_memo
 from ml.research.ml_pipeline import load_latest_research_report
 from app.services.market_data import (
@@ -209,10 +209,10 @@ def research_latest() -> dict:
 
 @router.post(
     "/research/memo",
-    response_model=AgentMemo,
+    response_model=AgentMemoResponse,
     summary="Grounded research memo from local evidence",
 )
-def research_memo(payload: MemoRequest) -> AgentMemo:
+def research_memo(payload: AgentMemoRequest) -> AgentMemoResponse:
     return generate_memo(payload)
 
 
