@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "generated_at": "2026-11-29T07:35:32.595318+00:00",
+  "sources": {
+    "idx_profile": {
+      "url": "https://www.idx.id/id/perusahaan-tercatat/profil-perusahaan-tercatat/",
+      "count": 942
+    },
+    "ksei_shares": {
+      "url": "https://web.ksei.co.id/services/registered-securities/shares",
+      "count": 979
+    }
+  },
+  "counts": {
+    "official_identified": 981,
+    "idx_profile_listed": 942,
+    "ksei_registered": 979,
+    "in_both": 940,
+    "idx_only": 2,
+    "ksei_only": 39,
+    "with_listing_date": 942,
+    "with_sector": 942,
+    "tracked_total": 45,
+    "tracked_in_idx": 44,
+    "tracked_missing_from_idx": 1
+  },
+  "board_distribution": {
+    "Pengembangan": 551,
+    "Utama": 290,
+    "Pemantauan Khusus": 57,
+    "Akselerasi": 43,
+    "UNKNOWN": 39,
+    "Ekonomi Baru": 1
+  },
+  "sector_distribution": {
+    "Barang Konsumen Non-Primer": 154,
+    "Barang Konsumen Primer": 132,
+    "Barang Baku": 112,
+    "Keuangan": 105,
+    "Properti & Real Estat": 91,
+    "Energi": 89,
+    "Infrastruktur": 69,
+    "Perindustrian": 65,
+    "Teknologi": 44,
+    "Kesehatan": 41,
+    "Transportasi & Logistik": 40,
+    "UNKNOWN": 39
+  },
+  "tracked_missing_from_idx": [
+    "MBMA"
+  ],
+  "idx_only_tickers": [
+    "AMAN",
+    "PRIM"
+  ],
+  "ksei_only_tickers": [
+    "ATPK",
+    "BRAU",
+    "CINT",
+    "COWL",
+    "DMAD",
+    "DUCK",
+    "ENVY",
+    "FORZ",
+    "GOLL",
+    "HDTX",
+    "JASS",
+    "JKSW",
+    "KPAL",
+    "KPAS",
+    "KRAH",
+    "LCGP",
+    "LMAS",
+    "MABA",
+    "MAMI",
+    "MASA",
+    "MBMA",
+    "MFIN",
+    "MTRA",
+    "MYRX",
+    "NIPS",
+    "PAFI",
+    "PLAS",
+    "PRAS",
+    "SBAT",
+    "SING",
+    "SKYB",
+    "SRIL",
+    "SUDI",
+    "SUGI",
+    "TDPM",
+    "TELE",
+    "TOYS",
+    "TRIL",
+    "UNIT"
+  ],
+  "note": "Official idx.id company profiles + KSEI registered shares, reconciled. Full instrument dump is cached under the gitignored ml/data tree; regenerate with `python -m ml.acquisition.official_universe`."
+}
